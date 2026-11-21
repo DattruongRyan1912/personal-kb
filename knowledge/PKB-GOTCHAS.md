@@ -5,8 +5,8 @@ project: Personal-KB
 memory_tier: reflective
 status: APPROVED
 author: "Senior Architect & QA Advisor"
-version: "1.5.0"
-last_updated: "2026-11-02"
+version: "1.6.0"
+last_updated: "2026-11-22"
 ---
 
 # Personal-KB Agent Guardrails & Negative Constraints
@@ -194,3 +194,14 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
   - **BẮT BUỘC:**
     - **Pre-flight Knowledge Grounding First:** Trước khi chạm vào code hoặc lên plan giải quyết bài toán nghiệp vụ, Agent BẮT BUỘC phải gọi `recall_guardrails(project="...", topic="...")` hoặc `query_cognitive_memory(...)` để nạp các điều cấm kỵ `[FORBIDDEN]` vào ngữ cảnh.
     - **Đối Soát Tri Thức Trực Tiếp:** Nếu phát hiện cạm bẫy mới trong phiên làm việc, bắt buộc cập nhật vào file `*-GOTCHAS.md` tương ứng và nạp lại vector store, không chỉ ghi nhận thoáng qua trong worklog cá nhân.
+
+- **[FORBIDDEN] [NC-PKB-038] [Memory Tools Top-3 Truncation, Hardcoded Mappings & Silent Backend Observability Failures]:**
+  - **CẤM** cắt cụt kết quả guardrails lấy 3 mục cũ nhất đầu file (`filtered[:3]`) khi `topic` không khớp hoặc rỗng, làm tàng hình các mục `NC-*` mới nhất ở nửa sau file. CẤM hardcode sai mã `target_spec_id` (như `"AGY-GOTCHAS"` thay vì `"AGY-REMOTE-HUB-GOTCHAS"`) hoặc hardcode ép mọi project về `PKB-GOTCHAS` và code mẫu Python `PKB-EX-001` trong `cognitive_router.py`. CẤM nuốt ngoại lệ `except OSError: pass` trong các hook giám sát khiến backend offline mà không ai phát hiện.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    1. *Memory Tools Stale Truncation Bug:* Trong `memory_tools.py`, khi không truyền `topic` hoặc topic không khớp 8 khóa hardcode, hàm lấy 3 phần tử đầu tiên của danh sách `constraints[:3]`. Với `PKB-GOTCHAS.md`, điều này khiến toàn bộ các quy tắc `NC-PKB-020` đến `NC-PKB-037` bị ẩn 100%.
+    2. *Router Hardcoding & Language Mismatch:* `cognitive_router.py` dùng ternary `target_doc_id = "HR-GOTCHAS" if "HR" in project.upper() else "PKB-GOTCHAS"` và ép trả về exemplar Python `PKB-EX-001`, gây kéo nhầm tri thức và code mẫu sai ngôn ngữ (Swift/TypeScript).
+    3. *Silent Failure in Observability Hook:* `worklog_guard.py` nuốt lỗi `OSError` khi HTTP port 8000 chết, dẫn đến `kb-backend` tắt ngầm 19 tiếng mà không có tín hiệu cảnh báo nào.
+  - **BẮT BUỘC:**
+    1. *Recent-First Fallback & Indexing:* Khi topic rỗng hoặc không khớp, bắt buộc trả về 3 mục mới nhất (`reversed`) kèm danh mục 1 dòng toàn bộ các mã `NC-*` còn lại.
+    2. *Dynamic Spec Mapping:* Tra cứu động `project -> gotcha_spec_id` qua frontmatter hoặc mapping chuẩn xác.
+    3. *Programmatic Push & Zero-Turn Grounding:* Nâng cấp `project_brief.py` tại `SessionStart`/`PreInvocation` để tự động đẩy `Guardrails Index` và kiểm tra nhanh `:8000/health`, không dựa vào việc LLM tự nhớ kéo tri thức.
