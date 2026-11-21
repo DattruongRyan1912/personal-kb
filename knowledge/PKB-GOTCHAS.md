@@ -176,8 +176,21 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
     1. *Subprocess Exit Code Guard:* Mọi hàm kiểm tra trạng thái container trong scripts chẩn đoán bắt buộc phải kiểm tra `proc.returncode != 0` đầu tiên và báo rõ `unreachable or offline` kèm thông báo stderr thật của daemon.
     2. *Set-based 1:1 ID Reconciliation:* Bắt buộc query tập hợp `spec_id` từ database và đối chiếu tập hợp (`set(db_ids) == set(disk_ids)`), phát hiện chính xác các spec bị thiếu hoặc mồ côi.
 
+- **[FORBIDDEN] [NC-PKB-036] [Đồng Bộ Eval Search Cases Khi Thêm Spec Mới & Chống Trùng Mã NC-* / Ghi Đè Section Trong Gotchas]:**
+  - **CẤM** tạo hoặc đồng bộ thêm file Spec vào `knowledge/` (ví dụ 17 file `knowledge/HRM-Core/synced/*.md` tạo bởi `scripts/sync_hrm_kb.py`) mà không bổ sung case kiểm thử tương ứng vào `backend/scripts/search_cases.json`.
+  - **CẤM** chèn thêm mục `- **[FORBIDDEN] [NC-...]` mới vào các file `*-GOTCHAS.md` mà không scan regex số thứ tự cao nhất đang tồn tại trên đĩa; **CẤM** dùng `propose_knowledge_update(section=...)` áp dụng mù vào một section đã có sẵn nhiều mục mà không kiểm tra `git diff` vì cơ chế replace section của tool sẽ ghi đè mất các mục `NC-*` cũ trong cùng section.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    1. *Broken Eval Suite Invariant:* Test `backend/tests/test_eval_search.py::test_every_spec_in_knowledge_is_the_answer_of_some_case` bắt buộc mọi `spec_id` trong `knowledge/` phải xuất hiện trong `search_cases.json`. Khi `knowledge/HRM-Core/synced/` sinh ra 17 file nhưng không cập nhật `search_cases.json`, toàn bộ suite `pytest` lập tức fail (`1 failed, 645 passed, 81 skipped`).
+    2. *Duplicate `NC-*` IDs, Un-ingested Dirty Gotchas & Section-Overwrite Risk:* Trong phiên kiểm toán 15/11/2026, `knowledge/MYNOTCH-GOTCHAS.md` tồn tại hàng chục mã `NC-MYN-*` bị trùng lặp ở các mục cũ (`012`, `013`, `021`..`024`, `026`, `028`..`031`, `042`), đồng thời `MYNOTCH-GOTCHAS.md` và `AGY-REMOTE-HUB-GOTCHAS.md` nằm uncommitted khiến `post-commit` hook (`scripts/auto_ingest_hook.sh`) chưa nạp vào Vector DB; ngoài ra khi áp dụng `PROP-20261114193456-88e503` bằng `section="7. Ràng buộc..."`, tool đã ghi đè xóa mất `NC-PKB-028`..`NC-PKB-035` trước khi được khôi phục lại.
+  - **BẮT BUỘC:**
+    1. Mọi đợt thêm/sync spec mới vào `knowledge/` phải cập nhật song song `backend/scripts/search_cases.json` và chạy `uv run --directory backend pytest -q` kiểm chứng xanh 100% trước khi hoàn tất.
+    2. Trước khi thêm mã `NC-*-XXX` mới, bắt buộc scan regex tìm số lớn nhất hiện có trong file đích; sau khi sửa Gotchas/Spec phải đối soát `git diff` (đảm bảo không mất dòng cũ) và commit gọn để `auto_ingest_hook.sh` tự đồng bộ Vector DB và CodeGraph.
 
-
-
-
-
+- **[FORBIDDEN] [NC-PKB-037] [Knowledge Base Neglect & The Passive-Logger Blind-Agent Anti-Pattern]:**
+  - **CẤM** bắt đầu lập kế hoạch thực thi, sửa đổi code hoặc gỡ lỗi mà không tra cứu tri thức nền tảng trong Personal-KB (`recall_guardrails`, `query_cognitive_memory` hoặc `search_knowledge`). CẤM cạm bẫy "Agent chỉ ghi thụ động worklog" nhưng hoạt động hoàn toàn "mù" trước các bài học xương máu (gotchas/guardrails) đã có trong hệ thống.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    - Kiểm toán định lượng hơn 500 phiên làm việc và 30.000 lượt thao tác của AI Agent cho thấy sự lệch pha nghiêm trọng: Agent gọi `log_progress` tới 366 lần và `kb_code_*` hàng nghìn lần, nhưng chỉ gọi `search_knowledge` 19 lần (<0.6%), `recall_guardrails` 8 lần, và `recall_exemplar` 0 lần.
+    - Hệ quả: Dù tốc độ phản hồi rất nhanh, Agent liên tục lặp lại các lỗi kiến trúc, cạm bẫy hệ thống cũ (MyNotch TCC, Docker bind mount, desync token, sai định dạng schema), khiến chất lượng đầu ra suy giảm và người dùng phải can thiệp nhắc nhở thủ công.
+  - **BẮT BUỘC:**
+    - **Pre-flight Knowledge Grounding First:** Trước khi chạm vào code hoặc lên plan giải quyết bài toán nghiệp vụ, Agent BẮT BUỘC phải gọi `recall_guardrails(project="...", topic="...")` hoặc `query_cognitive_memory(...)` để nạp các điều cấm kỵ `[FORBIDDEN]` vào ngữ cảnh.
+    - **Đối Soát Tri Thức Trực Tiếp:** Nếu phát hiện cạm bẫy mới trong phiên làm việc, bắt buộc cập nhật vào file `*-GOTCHAS.md` tương ứng và nạp lại vector store, không chỉ ghi nhận thoáng qua trong worklog cá nhân.
