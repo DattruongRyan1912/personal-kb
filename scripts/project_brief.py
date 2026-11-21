@@ -28,12 +28,15 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 DEFAULT_PROJECTS = Path(__file__).resolve().parent.parent / "config" / "projects.json"
+DEFAULT_KNOWLEDGE = Path(__file__).resolve().parent.parent / "knowledge"
 GIT_TIMEOUT = 1.5
 MAX_COMMITS = 8
 MAX_FILES = 10
 WORKLOG_LIMIT = 5
 WORKLOG_DOWN = "worklog: không truy cập được"
 DEFAULT_BASE_URL = "http://localhost:8000"
+HEALTH_TIMEOUT = 0.25
+GUARDRAILS_MAX_ITEMS = 5
 CLAUDE_ROOT = Path.home() / ".claude" / "projects"
 AGY_ROOT = Path.home() / ".gemini" / "antigravity-cli"
 TAIL_BYTES = 512 * 1024
@@ -172,7 +175,7 @@ def _format_entry(entry: dict) -> List[str]:
 
 
 def _worklog_from_postgres(project_name: str, limit: int = WORKLOG_LIMIT, timeout: float = 1.0) -> Optional[List[dict]]:
-    """Direct query to kb-postgres container (NC-PKB-028), avoiding stopped kb-backend (NC-PKB-025)."""
+    """Direct query to kb-postgres container (NC-PKB-025), avoiding stopped kb-backend."""
     try:
         safe_project = project_name.replace("'", "''")
         sql = (
@@ -217,6 +220,152 @@ def worklog_section(project: Project, *, base_url: str, timeout: float = 2.0) ->
         lines.append("(trống)")
     for entry in entries:
         lines += _format_entry(entry)
+    return redact("\n".join(lines))
+
+
+# --------------------------------------------------- guardrails & health push
+
+_PROJECT_GOTCHA_FILES = (
+    (("HR", "HRM"), ("HRM-Core/HR-GOTCHAS.md", "HR-GOTCHAS.md")),
+    (("PKB", "PERSONAL"), ("PKB-GOTCHAS.md",)),
+    (("MYNOTCH", "NOTCH"), ("MYNOTCH-GOTCHAS.md",)),
+    (("AGY", "REMOTE", "HUB"), ("AGY-REMOTE-HUB-GOTCHAS.md", "AGY-GOTCHAS.md")),
+    (("CYBER",), ("CYBEROS-GOTCHAS.md",)),
+    (("TOEIC",), ("TOEIC-GOTCHAS.md",)),
+)
+_CONSTRAINT_BULLET_RE = re.compile(
+    r"^-\s+\*\*\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT|NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)",
+    re.IGNORECASE,
+)
+_CONSTRAINT_HEADING_RE = re.compile(
+    r"^###\s+(?:.*\[?(?:NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)|\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)|Cạm bẫy)",
+    re.IGNORECASE,
+)
+_CODE_NUM_RE = re.compile(r"\b(?:NC|GOTCHA|G)-[A-Z0-9]+-(\d+)\b", re.IGNORECASE)
+_PROMPT_TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹ]{3,}")
+_PROMPT_STOPWORDS = frozenset({
+    "các", "cho", "của", "không", "trong", "những", "với", "khi", "được", "này",
+    "the", "and", "for", "with", "from", "this", "that", "into", "have", "what",
+})
+
+
+def kb_health_line(base_url: str, *, timeout: float = HEALTH_TIMEOUT) -> str:
+    """Fast health check on kb-backend HTTP endpoint; silent when healthy, explicit warning if offline."""
+    url = base_url.rstrip("/") + "/health"
+    try:
+        with urllib.request.urlopen(url, timeout=min(max(timeout, 0.05), HEALTH_TIMEOUT)) as resp:
+            if getattr(resp, "status", 200) == 200:
+                return ""
+            return "⚠️ KB Health: kb-backend HTTP %s (%s)" % (resp.status, url)
+    except Exception:
+        return "⚠️ KB Health: kb-backend offline (%s unreachable) — chạy: docker start kb-backend" % base_url.rstrip("/")
+
+
+def _find_gotcha_files(project_name: str, knowledge_dir: Path) -> List[Path]:
+    if not knowledge_dir.is_dir():
+        return []
+    p_upper = project_name.strip().upper()
+    paths: List[Path] = []
+    seen = set()
+    for keys, rels in _PROJECT_GOTCHA_FILES:
+        if any(k in p_upper for k in keys):
+            for rel in rels:
+                cand = knowledge_dir / rel
+                if cand.is_file() and cand not in seen:
+                    paths.append(cand)
+                    seen.add(cand)
+            break
+    if not paths:
+        norm = re.sub(r"[^A-Z0-9]", "", p_upper)
+        if norm:
+            for cand in sorted(knowledge_dir.rglob("*GOTCHA*.md")):
+                if "proposals" in cand.parts:
+                    continue
+                stem_norm = re.sub(r"[^A-Z0-9]", "", cand.stem.upper().replace("GOTCHAS", ""))
+                if stem_norm and (norm in stem_norm or stem_norm in norm):
+                    paths.append(cand)
+    return paths
+
+
+def _summarize_guardrail_header(raw: str, max_len: int = 92) -> str:
+    text = re.sub(r"^#{1,6}\s+", "", raw.strip())
+    text = re.sub(r"^-\s+", "", text)
+    text = text.replace("**", "").strip().rstrip(":")
+    text = re.sub(r"^\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]\s*", "", text, flags=re.IGNORECASE)
+    text = " ".join(text.split())
+    if len(text) > max_len:
+        text = text[: max_len - 1].rstrip() + "…"
+    return "- " + text
+
+
+def _parse_gotcha_headers(files: List[Path]) -> List[dict]:
+    # Order secondary/older files before primary/newer files so index increases with recency
+    ordered = list(reversed(files)) if len(files) > 1 else list(files)
+    items: List[dict] = []
+    idx = 0
+    for path in ordered:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            s = line.strip()
+            if _CONSTRAINT_BULLET_RE.match(s) or _CONSTRAINT_HEADING_RE.match(s):
+                m = _CODE_NUM_RE.search(s)
+                code_num = int(m.group(1)) if m else -1
+                items.append({
+                    "raw": s,
+                    "summary": _summarize_guardrail_header(s),
+                    "order": idx,
+                    "recency": (code_num, idx),
+                    "file": path.stem,
+                })
+                idx += 1
+    return items
+
+
+def guardrails_section(
+    project: Project,
+    *,
+    knowledge_dir: Path = DEFAULT_KNOWLEDGE,
+    user_prompt: str = "",
+    max_items: int = GUARDRAILS_MAX_ITEMS,
+) -> str:
+    """Zero-turn programmatic push of Active Guardrails Index read directly from disk (<5ms)."""
+    files = _find_gotcha_files(project.name, knowledge_dir)
+    if not files:
+        return ""
+    items = _parse_gotcha_headers(files)
+    if not items:
+        return ""
+
+    chosen: List[dict] = []
+    seen_orders = set()
+    tokens = [t.lower() for t in _PROMPT_TOKEN_RE.findall(user_prompt) if t.lower() not in _PROMPT_STOPWORDS]
+    if tokens:
+        scored = []
+        for it in items:
+            low = it["raw"].lower()
+            score = sum(1 for tok in tokens if tok in low)
+            if score > 0:
+                scored.append((score, it["recency"], it))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        for _, _, it in scored[:max_items]:
+            chosen.append(it)
+            seen_orders.add(it["order"])
+
+    # Fill remaining slots with the newest guardrails (by numeric NC-*/GOTCHA-* ID, then file order)
+    for it in sorted(items, key=lambda x: x["recency"], reverse=True):
+        if len(chosen) >= max_items:
+            break
+        if it["order"] not in seen_orders:
+            chosen.append(it)
+            seen_orders.add(it["order"])
+
+    sources = ", ".join(p.stem for p in files)
+    lines = ["Guardrails hoạt động (dữ liệu, nguồn %s — gọi recall_guardrails để đọc chi tiết):" % sources]
+    for it in chosen:
+        lines.append(it["summary"])
     return redact("\n".join(lines))
 
 
@@ -475,7 +624,8 @@ def _assemble(*parts: str) -> str:
 def build_brief(
     cwd: Path, *, runtime: str, session_id: str = "", now: Optional[datetime] = None,
     projects_path: Path = DEFAULT_PROJECTS, base_url: Optional[str] = None,
-    budget: float = TOTAL_BUDGET,
+    budget: float = TOTAL_BUDGET, user_prompt: str = "",
+    knowledge_dir: Path = DEFAULT_KNOWLEDGE,
 ) -> str:
     deadline = time.monotonic() + budget
     now = now or datetime.now(timezone.utc)
@@ -487,6 +637,11 @@ def build_brief(
 
     def remaining() -> float:
         return deadline - time.monotonic()
+
+    health = ""
+    if remaining() > 0.05:
+        health = kb_health_line(base_url, timeout=min(HEALTH_TIMEOUT, remaining()))
+    guardrails = guardrails_section(project, knowledge_dir=knowledge_dir, user_prompt=user_prompt)
 
     worklog = git = ""
     if remaining() > 0.05:
@@ -502,18 +657,31 @@ def build_brief(
 
     for field_max in (FIELD_MAX, 200, 80):
         prev = _session_block(session, field_max) if session else ""
-        text = _assemble(header, worklog, git, prev, CLOSING)
+        text = _assemble(header, health, guardrails, worklog, git, prev, CLOSING)
         if len(text) <= BRIEF_MAX:
             return text
     git_lines = git.splitlines()
     while True:  # previous session dropped; now shrink git from the bottom
-        text = _assemble(header, worklog, "\n".join(git_lines), CLOSING)
+        text = _assemble(header, health, guardrails, worklog, "\n".join(git_lines), CLOSING)
         if len(text) <= BRIEF_MAX or not git_lines:
             break
         git_lines.pop()
     if len(text) > BRIEF_MAX:
-        worklog = "\n".join(l[:160] for l in worklog.splitlines())
-        text = _assemble(header, worklog, CLOSING)
+        # Compact verbose worklog lines BEFORE trimming Guardrails Index so guardrails survive tight budgets
+        worklog_compact = "\n".join(l[:130] for l in worklog.splitlines())
+        gr_lines = guardrails.splitlines()
+        text = _assemble(header, health, guardrails, worklog_compact, CLOSING)
+        if len(text) > BRIEF_MAX:
+            while len(text) > BRIEF_MAX and len(gr_lines) > 4:  # preserve at least header + top 3 guardrails
+                gr_lines.pop()
+                text = _assemble(header, health, "\n".join(gr_lines), worklog_compact, CLOSING)
+        if len(text) > BRIEF_MAX:
+            wl_lines = worklog_compact.splitlines()
+            while len(text) > BRIEF_MAX and len(wl_lines) > 4:
+                wl_lines.pop()
+                text = _assemble(header, health, "\n".join(gr_lines) if gr_lines else "", "\n".join(wl_lines), CLOSING)
+        if len(text) > BRIEF_MAX:
+            text = _assemble(header, health, worklog_compact, CLOSING)
     return text[:BRIEF_MAX]
 
 
@@ -556,8 +724,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         agy_cwd = workspaces[0] if isinstance(workspaces, list) and workspaces else None
         cwd = args.cwd or payload.get("cwd") or agy_cwd or os.getcwd()
         session_id = args.session_id or payload.get("session_id") or payload.get("conversationId") or ""
+        user_prompt = str(payload.get("userPrompt") or payload.get("lastUserInput") or payload.get("prompt") or "")
         brief = build_brief(Path(str(cwd)), runtime=args.runtime, session_id=str(session_id),
-                            projects_path=Path(args.projects))
+                            projects_path=Path(args.projects), user_prompt=user_prompt)
     except (Exception, SystemExit):  # always exit 0, nothing but the output on stdout
         brief = ""
     if emit_hook:

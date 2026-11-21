@@ -15,6 +15,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from personal_kb.services.chunking import parse_frontmatter
+from personal_kb.services.reflective_memory import (
+    format_constraint_compact,
+    parse_constraints,
+    resolve_exemplar_doc,
+    resolve_gotcha_docs,
+    select_constraints,
+)
+
 log = logging.getLogger(__name__)
 
 
@@ -142,41 +151,38 @@ class CognitiveRouter:
         elif any(k in q_lower for k in ["mcp", "tool", "server"]):
             pattern = "mcp"
 
-        # 2. Reflective Memory (Guardrails - Top 3)
-        # Import dynamically or use document store
+        # 2. Reflective Memory (Guardrails - Top 3 with actionable BẮT BUỘC/CẤM details)
         guardrails_applied: list[str] = []
         guardrails_text = ""
-        target_doc_id = "HR-GOTCHAS" if "HR" in project.upper() else "PKB-GOTCHAS"
+        gotcha_doc_ids: list[str] = []
         if self.ctx.documents:
-            doc = await self.ctx.documents.get(target_doc_id)
-            if doc:
-                lines = doc.content.splitlines()
-                items: list[str] = []
-                for line in lines:
-                    if line.strip().startswith("- **[FORBIDDEN]"):
-                        items.append(line.strip())
-                        if len(items) >= 3:
-                            break
-                guardrails_applied = items
-                guardrails_text = "\n".join(f"  {it}" for it in items)
+            gotcha_docs = await resolve_gotcha_docs(self.ctx.documents, project)
+            gotcha_doc_ids = [d.spec_id for d in gotcha_docs]
+            constraints = parse_constraints(gotcha_docs)
+            selected, _, _ = select_constraints(constraints, topic=query, limit=3)
+            if selected:
+                guardrails_applied = [c["header"] for c in selected]
+                guardrails_text = "\n".join(format_constraint_compact(c) for c in selected)
 
         if not guardrails_text:
             guardrails_text = "  - [FORBIDDEN] Không vi phạm kiểu dữ liệu và ràng buộc kiến trúc."
             guardrails_applied = ["Default Guardrails"]
 
-        # 3. Procedural Memory (Golden Exemplar)
+        # 3. Procedural Memory (Golden Exemplar — strictly project-scoped, never cross-language fallback)
         exemplar_text = ""
-        target_ex_id = (
-            "HR-EX-001" if pattern == "payroll" else ("HR-EX-002" if pattern == "timesheet" else "PKB-EX-001")
-        )
+        exemplar_lang = "python"
+        target_ex_id: str | None = None
         if self.ctx.documents:
-            ex_doc = await self.ctx.documents.get(target_ex_id)
+            ex_doc = await resolve_exemplar_doc(self.ctx.documents, project, pattern=pattern or query)
             if ex_doc:
-                code_match = re.search(r"```[a-zA-Z]*\n(.*?)```", ex_doc.content, re.DOTALL)
+                target_ex_id = ex_doc.spec_id
+                ex_meta, ex_body = parse_frontmatter(ex_doc.content)
+                exemplar_lang = str(ex_meta.get("language") or "python")
+                code_match = re.search(r"```[a-zA-Z0-9_+-]*\n(.*?)```", ex_body, re.DOTALL)
                 if code_match:
                     exemplar_text = code_match.group(1).strip()
                 else:
-                    exemplar_text = ex_doc.content[:500]
+                    exemplar_text = ex_body[:500]
 
         # Calculate CER
         # Average URD spec has ~18,000 tokens. The Triad context is tightly compressed into ~850 tokens.
@@ -185,23 +191,34 @@ class CognitiveRouter:
         cer = round(actual_tokens / est_baseline, 4)
         savings = round((1.0 - cer) * 100, 1)
 
+        if target_ex_id and exemplar_text:
+            exemplar_section = (
+                "3️⃣ [MÃ NGUỒN MẪU CHUẨN SẢN XUẤT / GOLDEN EXEMPLAR "
+                f"({target_ex_id})]:\n```{exemplar_lang}\n{exemplar_text[:1200]}\n```"
+            )
+        else:
+            exemplar_section = (
+                "3️⃣ [MÃ NGUỒN MẪU CHUẨN SẢN XUẤT / GOLDEN EXEMPLAR]:\n"
+                f"(Chưa có Golden Exemplar riêng cho dự án '{project}' — không ép mẫu từ ngôn ngữ khác.)"
+            )
+
         formatted = (
             f"🧠 [COGNITIVE MEMORY TRIAD: CODE IMPLEMENTATION]\n"
             f"Dự án: {project} | Intent: CODE_IMPLEMENTATION | CER Token Savings: {savings}%\n\n"
             f"1️⃣ [TIÊU CHUẨN ĐẶC TẢ / SPEC CONTRACT]:\n{spec_text or 'Tra cứu đặc tả liên quan...'}\n\n"
             f"2️⃣ [RÀNG BUỘC CẤM KỴ / NEGATIVE CONSTRAINTS (TOP-3)]:\n{guardrails_text}\n\n"
-            "3️⃣ [MÃ NGUỒN MẪU CHUẨN SẢN XUẤT / GOLDEN EXEMPLAR "
-            f"({target_ex_id})]:\n```python\n{exemplar_text[:1200]}\n```\n\n"
+            f"{exemplar_section}\n\n"
             "⚠️ CHỈ THỊ THI CÔNG: Bắt buộc tuân thủ 100% các điều cấm kỵ và đối chiếu mẫu chuẩn trước khi sinh mã "
             "nguồn."
         )
 
+        fallback_refs = [*gotcha_doc_ids, *([target_ex_id] if target_ex_id else [])]
         return CognitiveBundle(
             intent=IntentType.CODE_IMPLEMENTATION,
             project=project,
             query=query,
             formatted_context=formatted,
-            specs_referenced=specs_ref or [target_doc_id, target_ex_id],
+            specs_referenced=specs_ref or fallback_refs,
             guardrails_applied=guardrails_applied,
             exemplar_applied=target_ex_id,
             cer_metrics=CERMetrics(

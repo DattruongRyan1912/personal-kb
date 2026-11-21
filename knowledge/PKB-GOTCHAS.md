@@ -27,7 +27,7 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
 
 ---
 
-## 2. Ràng buộc Hiệu quả Ngữ cảnh (Context & Token Efficiency)
+## 2. Ràng buộc Hiệu quả Ngữ cảnh & Truy xuất Tri thức (Context & Retrieval Guardrails)
 
 - **[FORBIDDEN] [NC-PKB-010] [Cấm Nhồi nhét Tài liệu Thô (Context Bloat)]:**
   - **CẤM** dump toàn bộ tài liệu spec dài hàng ngàn dòng vào context của Agent khi người dùng chỉ hỏi về một logic hẹp hoặc cần kiểm tra ràng buộc.
@@ -35,6 +35,25 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
 
 - **[FORBIDDEN] [NC-PKB-011] [Bảo vệ Thông tin Nhạy cảm]:**
   - **CẤM** hiển thị hoặc lưu trữ API keys, Supabase JWT Secrets, mật khẩu Database PostgreSQL hoặc Qdrant API keys vào response của chat hoặc nội dung tài liệu đề xuất.
+
+- **[FORBIDDEN] [NC-PKB-037] [Knowledge Base Neglect & The Passive-Logger Blind-Agent Anti-Pattern]:**
+  - **CẤM** bắt đầu lập kế hoạch thực thi, sửa đổi code hoặc gỡ lỗi (Tier 1/2) mà không tra cứu tri thức nền tảng trong Personal-KB (`recall_guardrails`, `query_cognitive_memory`, hoặc `search_knowledge`). CẤM cạm bẫy "Agent chỉ ghi thụ động worklog" nhưng hoạt động hoàn toàn "mù" trước các bài học xương máu (gotchas/guardrails) đã có trong hệ thống.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    - Kiểm toán định lượng hơn 500 phiên làm việc và 30.000 lượt thao tác cho thấy: `log_progress` được gọi 366 lần nhờ có Stop Hook cưỡng chế (`worklog_guard.py`), trong khi `search_knowledge` chỉ gọi 19 lần (<0.6%), `recall_guardrails` 8 lần và `recall_exemplar` 0 lần vì chỉ nằm ở dạng văn bản nhắc nhở trong prompt.
+  - **BẮT BUỘC:**
+    - **Programmatic Push + Parallel Grounding:** Nạp tự động `Guardrails Index` tại đầu phiên qua `project_brief.py` (0 turn phát sinh); với Tier 1/2, gọi `recall_guardrails(project, topic)` / `query_cognitive_memory` / `search_knowledge` **song song** với bước đọc/tìm kiếm code ngay tại Turn 1.
+    - **Đối Soát Tri Thức Trực Tiếp:** Khi phát hiện cạm bẫy mới, bắt buộc cập nhật vào file `*-GOTCHAS.md` tương ứng và commit để `auto_ingest_hook.sh` đồng bộ Vector DB.
+
+- **[FORBIDDEN] [NC-PKB-038] [Memory Tools Top-3 Truncation, Hardcoded Mappings & Silent Backend Observability Failures]:**
+  - **CẤM** cắt cụt kết quả guardrails lấy 3 mục cũ nhất đầu file (`filtered[:3]`) khi `topic` không khớp hoặc rỗng, làm tàng hình các mục `NC-*` mới nhất ở nửa sau file. CẤM hardcode sai mã `target_spec_id` (như chỉ đọc `"AGY-GOTCHAS"` bỏ qua `"AGY-REMOTE-HUB-GOTCHAS"`) hoặc hardcode ép mọi project về `PKB-GOTCHAS` và code mẫu Python `PKB-EX-001` trong `cognitive_router.py`. CẤM nuốt ngoại lệ `except OSError: pass` trong hook giám sát khiến backend offline mà không có fallback/cảnh báo.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    1. *Memory Tools Stale Truncation Bug:* `memory_tools.py` fallback về `constraints[:3]` từ đầu file, làm tàng hình toàn bộ quy tắc `NC-PKB-020`..`NC-PKB-037`.
+    2. *Router Hardcoding & Language Mismatch:* `cognitive_router.py` dùng ternary `HR-GOTCHAS` / `PKB-GOTCHAS` và ép trả về exemplar Python `PKB-EX-001` cho cả Swift (`MyNotch`) và TypeScript (`AGY-Remote-Hub`), đồng thời cắt cụt nội dung constraint chỉ giữ 1 dòng tiêu đề.
+    3. *Silent Failure in Observability Hook:* `worklog_guard.py` nuốt lỗi `OSError` khi HTTP port 8000 tắt, dẫn đến `kb-backend` tắt ngầm 19 tiếng không ai biết.
+  - **BẮT BUỘC:**
+    1. *Recent-First Fallback & Indexing:* Dùng chung `reflective_memory.py` với word-level scoring; khi topic rỗng hoặc không khớp, trả về 3 mục mới nhất (`reversed`) kèm mục lục 1 dòng các mã `NC-*` còn lại.
+    2. *Dynamic Project-Scoped Mapping:* Tra cứu toàn bộ gotcha docs khớp dự án (alias + frontmatter) và chỉ trả exemplar thuộc đúng dự án (không ép mẫu khác ngôn ngữ).
+    3. *Programmatic Push & Health Guard:* `project_brief.py` đẩy sẵn `Guardrails Index` + kiểm tra nhanh `:8000/health` ngay đầu phiên; `worklog_guard.py` fallback ghi thẳng `kb-postgres` khi HTTP :8000 unreachable.
 
 ---
 
@@ -86,9 +105,9 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
 
 ## 6. Ràng buộc Hạ tầng & Container Môi trường (Infrastructure & Container Guardrails)
 
-### Khắc Phục Triệt Để Hardcode HTTP Port 8000 Trong Project Brief
-- **CẤM** phụ thuộc đơn lẻ vào HTTP port 8000 để lấy worklog trong các hook khởi tạo phiên (như `scripts/project_brief.py`).
-- **BẮT BUỘC** ưu tiên truy vấn trực tiếp từ container `kb-postgres:5434` qua `docker exec kb-postgres psql` với `json_agg` để đảm bảo hiển thị worklog tức thì và không phụ thuộc vào trạng thái của `kb-backend`.
+- **[FORBIDDEN] [NC-PKB-025] [Khắc Phục Triệt Để Hardcode HTTP Port 8000 Trong Project Brief & Worklog Guard]:**
+  - **CẤM** phụ thuộc đơn lẻ vào HTTP port 8000 để đọc/ghi worklog trong các hook vòng đời phiên (`scripts/project_brief.py`, `scripts/worklog_guard.py`).
+  - **BẮT BUỘC** ưu tiên/fallback truy vấn trực tiếp container `kb-postgres:5434` qua `docker exec kb-postgres psql` để đảm bảo vận hành ngay cả khi `kb-backend` tạm dừng, đồng thời cảnh báo rõ trạng thái `KB Health` khi `:8000/health` không phản hồi.
 
 ---
 
@@ -185,23 +204,3 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
   - **BẮT BUỘC:**
     1. Mọi đợt thêm/sync spec mới vào `knowledge/` phải cập nhật song song `backend/scripts/search_cases.json` và chạy `uv run --directory backend pytest -q` kiểm chứng xanh 100% trước khi hoàn tất.
     2. Trước khi thêm mã `NC-*-XXX` mới, bắt buộc scan regex tìm số lớn nhất hiện có trong file đích; sau khi sửa Gotchas/Spec phải đối soát `git diff` (đảm bảo không mất dòng cũ) và commit gọn để `auto_ingest_hook.sh` tự đồng bộ Vector DB và CodeGraph.
-
-- **[FORBIDDEN] [NC-PKB-037] [Knowledge Base Neglect & The Passive-Logger Blind-Agent Anti-Pattern]:**
-  - **CẤM** bắt đầu lập kế hoạch thực thi, sửa đổi code hoặc gỡ lỗi mà không tra cứu tri thức nền tảng trong Personal-KB (`recall_guardrails`, `query_cognitive_memory` hoặc `search_knowledge`). CẤM cạm bẫy "Agent chỉ ghi thụ động worklog" nhưng hoạt động hoàn toàn "mù" trước các bài học xương máu (gotchas/guardrails) đã có trong hệ thống.
-  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
-    - Kiểm toán định lượng hơn 500 phiên làm việc và 30.000 lượt thao tác của AI Agent cho thấy sự lệch pha nghiêm trọng: Agent gọi `log_progress` tới 366 lần và `kb_code_*` hàng nghìn lần, nhưng chỉ gọi `search_knowledge` 19 lần (<0.6%), `recall_guardrails` 8 lần, và `recall_exemplar` 0 lần.
-    - Hệ quả: Dù tốc độ phản hồi rất nhanh, Agent liên tục lặp lại các lỗi kiến trúc, cạm bẫy hệ thống cũ (MyNotch TCC, Docker bind mount, desync token, sai định dạng schema), khiến chất lượng đầu ra suy giảm và người dùng phải can thiệp nhắc nhở thủ công.
-  - **BẮT BUỘC:**
-    - **Pre-flight Knowledge Grounding First:** Trước khi chạm vào code hoặc lên plan giải quyết bài toán nghiệp vụ, Agent BẮT BUỘC phải gọi `recall_guardrails(project="...", topic="...")` hoặc `query_cognitive_memory(...)` để nạp các điều cấm kỵ `[FORBIDDEN]` vào ngữ cảnh.
-    - **Đối Soát Tri Thức Trực Tiếp:** Nếu phát hiện cạm bẫy mới trong phiên làm việc, bắt buộc cập nhật vào file `*-GOTCHAS.md` tương ứng và nạp lại vector store, không chỉ ghi nhận thoáng qua trong worklog cá nhân.
-
-- **[FORBIDDEN] [NC-PKB-038] [Memory Tools Top-3 Truncation, Hardcoded Mappings & Silent Backend Observability Failures]:**
-  - **CẤM** cắt cụt kết quả guardrails lấy 3 mục cũ nhất đầu file (`filtered[:3]`) khi `topic` không khớp hoặc rỗng, làm tàng hình các mục `NC-*` mới nhất ở nửa sau file. CẤM hardcode sai mã `target_spec_id` (như `"AGY-GOTCHAS"` thay vì `"AGY-REMOTE-HUB-GOTCHAS"`) hoặc hardcode ép mọi project về `PKB-GOTCHAS` và code mẫu Python `PKB-EX-001` trong `cognitive_router.py`. CẤM nuốt ngoại lệ `except OSError: pass` trong các hook giám sát khiến backend offline mà không ai phát hiện.
-  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
-    1. *Memory Tools Stale Truncation Bug:* Trong `memory_tools.py`, khi không truyền `topic` hoặc topic không khớp 8 khóa hardcode, hàm lấy 3 phần tử đầu tiên của danh sách `constraints[:3]`. Với `PKB-GOTCHAS.md`, điều này khiến toàn bộ các quy tắc `NC-PKB-020` đến `NC-PKB-037` bị ẩn 100%.
-    2. *Router Hardcoding & Language Mismatch:* `cognitive_router.py` dùng ternary `target_doc_id = "HR-GOTCHAS" if "HR" in project.upper() else "PKB-GOTCHAS"` và ép trả về exemplar Python `PKB-EX-001`, gây kéo nhầm tri thức và code mẫu sai ngôn ngữ (Swift/TypeScript).
-    3. *Silent Failure in Observability Hook:* `worklog_guard.py` nuốt lỗi `OSError` khi HTTP port 8000 chết, dẫn đến `kb-backend` tắt ngầm 19 tiếng mà không có tín hiệu cảnh báo nào.
-  - **BẮT BUỘC:**
-    1. *Recent-First Fallback & Indexing:* Khi topic rỗng hoặc không khớp, bắt buộc trả về 3 mục mới nhất (`reversed`) kèm danh mục 1 dòng toàn bộ các mã `NC-*` còn lại.
-    2. *Dynamic Spec Mapping:* Tra cứu động `project -> gotcha_spec_id` qua frontmatter hoặc mapping chuẩn xác.
-    3. *Programmatic Push & Zero-Turn Grounding:* Nâng cấp `project_brief.py` tại `SessionStart`/`PreInvocation` để tự động đẩy `Guardrails Index` và kiểm tra nhanh `:8000/health`, không dựa vào việc LLM tự nhớ kéo tri thức.

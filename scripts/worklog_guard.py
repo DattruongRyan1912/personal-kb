@@ -19,9 +19,12 @@ from __future__ import annotations  # /usr/bin/python3 is 3.9: annotations stay 
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -209,6 +212,17 @@ def agy_turn(transcript: Path) -> Turn:
     return turn
 
 
+def _gotcha_filename(project: str) -> str:
+    p = project.strip().upper()
+    if "PERSONAL" in p or "PKB" in p:
+        return "knowledge/PKB-GOTCHAS.md"
+    if "HR" in p or "HRM" in p:
+        return "knowledge/HRM-Core/HR-GOTCHAS.md"
+    if "AGY" in p:
+        return "knowledge/AGY-REMOTE-HUB-GOTCHAS.md"
+    return f"knowledge/{p}-GOTCHAS.md"
+
+
 def _reason(project: str, runtime: str = "claude", rca: bool = False, changed: bool = True) -> str:
     how = (
         '`call_mcp_tool` với ServerName "personal-kb", ToolName "log_progress"'
@@ -229,13 +243,14 @@ def _reason(project: str, runtime: str = "claude", rca: bool = False, changed: b
         lead = f"Lượt này đã sửa code trong {project} nhưng chưa ghi worklog. Trước khi kết thúc:"
 
     if rca:
+        gotcha_file = _gotcha_filename(project)
         step1 = (
             f'1. Gọi {how} với project="{project}", kind="gotcha", summary: nguyên nhân gốc rễ (RCA) và cạm bẫy kỹ thuật, '
             "next_steps: việc tiếp theo."
         )
         step2 = (
-            f"2. Nạp cạm bẫy vào `{project.upper()}-GOTCHAS.md` bằng cách cập nhật trực tiếp "
-            f"`knowledge/{project.upper()}-GOTCHAS.md` hoặc qua `propose_knowledge_update` (hệ thống tự động áp dụng)."
+            f"2. Nạp cạm bẫy vào `{gotcha_file}` bằng cách cập nhật trực tiếp "
+            f"`{gotcha_file}` hoặc qua `propose_knowledge_update` (hệ thống tự động áp dụng)."
         )
     else:
         step1 = (
@@ -352,7 +367,64 @@ def decide(hook: dict, config: Path, post: Callable[[dict], object] | None) -> d
     return None
 
 
-def post_worklog(entry: dict, *, base_url: str) -> None:
+HOOK_LOG_PATH = Path.home() / ".cache" / "personal-kb" / "worklog_guard.log"
+
+
+def _log_hook_warning(message: str) -> None:
+    try:
+        HOOK_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(HOOK_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] {message}\n")
+    except OSError:
+        pass
+
+
+def _sql_literal(value: object) -> str:
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def _insert_worklog_postgres(entry: dict, *, timeout: float = 2.0) -> bool:
+    """Direct fallback insert into kb-postgres when kb-backend HTTP (:8000) is offline (NC-PKB-025/038)."""
+    sql = (
+        "INSERT INTO worklog_entries (project, kind, summary, next_steps, agent, session_id, branch) VALUES ("
+        f"{_sql_literal(entry.get('project'))}, "
+        f"{_sql_literal(entry.get('kind') or 'progress')}, "
+        f"{_sql_literal(entry.get('summary'))}, "
+        f"{_sql_literal(entry.get('next_steps'))}, "
+        f"{_sql_literal(entry.get('agent'))}, "
+        f"{_sql_literal(entry.get('session_id'))}, "
+        f"{_sql_literal(entry.get('branch'))}"
+        ");"
+    )
+    try:
+        proc = subprocess.Popen(
+            ["docker", "exec", "kb-postgres", "psql", "-U", "kb_user", "-d", "knowledge_db", "-v", "ON_ERROR_STOP=1", "-c", sql],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            _, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.communicate()
+            _log_hook_warning("kb-postgres fallback timed out")
+            return False
+        if proc.returncode == 0:
+            return True
+        _log_hook_warning(f"kb-postgres fallback failed (rc={proc.returncode}): {err.strip()[:200]}")
+        return False
+    except OSError as exc:
+        _log_hook_warning(f"kb-postgres fallback error: {exc}")
+        return False
+
+
+def post_worklog(entry: dict, *, base_url: str, allow_pg_fallback: bool = True) -> bool:
     request = urllib.request.Request(
         base_url.rstrip("/") + "/api/v1/agent/worklog",
         data=json.dumps(entry).encode("utf-8"),
@@ -361,8 +433,17 @@ def post_worklog(entry: dict, *, base_url: str) -> None:
     )
     try:
         urllib.request.urlopen(request, timeout=POST_TIMEOUT).read()
-    except OSError:
-        pass  # the KB is down: nothing to do, the stop goes through
+        return True
+    except OSError as exc:
+        if allow_pg_fallback and _insert_worklog_postgres(entry):
+            _log_hook_warning(
+                f"HTTP worklog API unreachable ({base_url}: {exc}); saved via kb-postgres fallback for {entry.get('project')}"
+            )
+            return True
+        _log_hook_warning(
+            f"Worklog write failed on both HTTP ({base_url}: {exc}) and kb-postgres for {entry.get('project')}"
+        )
+        return False
 
 
 def main() -> None:
