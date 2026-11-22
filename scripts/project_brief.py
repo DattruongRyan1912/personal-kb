@@ -234,13 +234,14 @@ _PROJECT_GOTCHA_FILES = (
     (("TOEIC",), ("TOEIC-GOTCHAS.md",)),
 )
 _CONSTRAINT_BULLET_RE = re.compile(
-    r"^-\s+\*\*\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT|NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)",
+    r"^-\s+\*\*\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT|NC-[A-Z0-9]+-\d+|G-[A-Z0-9]+-\d+|GOTCHA-[A-Z0-9]+-\d+)",
     re.IGNORECASE,
 )
 _CONSTRAINT_HEADING_RE = re.compile(
-    r"^###\s+(?:.*\[?(?:NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)|\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)|Cạm bẫy)",
+    r"^(?:#{2,3}\s+(?:.*\[?(?:NC-[A-Z0-9]+-\d+|G-[A-Z0-9]+-\d+|GOTCHA-[A-Z0-9]+-\d+)\b|\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\])|###\s+Cạm bẫy)",
     re.IGNORECASE,
 )
+_CODE_FULL_RE = re.compile(r"\b((?:NC|GOTCHA|G)-[A-Z0-9]+-(\d+))\b", re.IGNORECASE)
 _CODE_NUM_RE = re.compile(r"\b(?:NC|GOTCHA|G)-[A-Z0-9]+-(\d+)\b", re.IGNORECASE)
 _PROMPT_TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹ]{3,}")
 _PROMPT_STOPWORDS = frozenset({
@@ -287,15 +288,66 @@ def _find_gotcha_files(project_name: str, knowledge_dir: Path) -> List[Path]:
     return paths
 
 
-def _summarize_guardrail_header(raw: str, max_len: int = 92) -> str:
+def _summarize_guardrail_header(raw: str, max_len: int = 92, extra: str = "") -> str:
     text = re.sub(r"^#{1,6}\s+", "", raw.strip())
     text = re.sub(r"^-\s+", "", text)
     text = text.replace("**", "").strip().rstrip(":")
     text = re.sub(r"^\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]\s*", "", text, flags=re.IGNORECASE)
+    if extra:
+        rem = _CODE_FULL_RE.sub("", text).strip(" []:-—")
+        if len(rem) < 5:
+            text = "%s: %s" % (text, extra)
     text = " ".join(text.split())
     if len(text) > max_len:
         text = text[: max_len - 1].rstrip() + "…"
     return "- " + text
+
+
+def _is_dup_header(a_raw: str, b_raw: str) -> bool:
+    def norm(raw: str):
+        m = _CODE_FULL_RE.search(raw)
+        code = m.group(1).upper() if m else ""
+        t = re.sub(r"^#{1,6}\s+|^-\s+", "", raw.strip())
+        t = _CODE_FULL_RE.sub("", t)
+        t = re.sub(r"\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"[^\w\sÀ-ỹ]", " ", t.lower())
+        words = set(w for w in t.split() if len(w) >= 3 and w not in _PROMPT_STOPWORDS)
+        return code, " ".join(t.split()), words
+
+    ca, ta, wa = norm(a_raw)
+    cb, tb, wb = norm(b_raw)
+    if ta and ta == tb:
+        return True
+    if wa and wb:
+        overlap = len(wa & wb)
+        if ca and ca == cb and overlap >= 2:
+            return True
+        union = len(wa | wb)
+        if union >= 4 and (overlap / float(union)) >= 0.7:
+            return True
+    return False
+
+
+def _extract_body_snippet(lines: List[str], start_idx: int) -> str:
+    for nxt in lines[start_idx + 1 : start_idx + 12]:
+        ns = nxt.strip()
+        if not ns:
+            continue
+        if _CONSTRAINT_BULLET_RE.match(ns) or _CONSTRAINT_HEADING_RE.match(ns) or ns.startswith("## "):
+            break
+        cleaned = re.sub(r"^-\s+", "", ns).replace("**", "").strip()
+        cleaned = re.sub(r"^(?:Ngày ghi nhận|Ngày)\s*:\s*\d{4}-\d{2}-\d{2}$", "", cleaned, flags=re.IGNORECASE).strip()
+        if not cleaned:
+            continue
+        cleaned = re.sub(
+            r"^(?:Bối cảnh|Hiện tượng(?:\s*&\s*Triệu chứng)?|Nguyên nhân(?:\s*gốc)?)\s*:\s*",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip()
+        if cleaned:
+            return cleaned
+    return ""
 
 
 def _parse_gotcha_headers(files: List[Path]) -> List[dict]:
@@ -308,18 +360,31 @@ def _parse_gotcha_headers(files: List[Path]) -> List[dict]:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for line in text.splitlines():
+        lines = text.splitlines()
+        for line_i, line in enumerate(lines):
             s = line.strip()
             if _CONSTRAINT_BULLET_RE.match(s) or _CONSTRAINT_HEADING_RE.match(s):
                 m = _CODE_NUM_RE.search(s)
                 code_num = int(m.group(1)) if m else -1
-                items.append({
-                    "raw": s,
-                    "summary": _summarize_guardrail_header(s),
+                rem = _CODE_FULL_RE.sub("", re.sub(r"^#{1,6}\s+|^-\s+", "", s)).strip(" *:[ ]-—")
+                snippet = _extract_body_snippet(lines, line_i) if len(rem) < 5 else ""
+                raw_for_match = (s + " " + snippet).strip() if snippet else s
+                cand = {
+                    "raw": raw_for_match,
+                    "summary": _summarize_guardrail_header(s, extra=snippet),
                     "order": idx,
                     "recency": (code_num, idx),
                     "file": path.stem,
-                })
+                }
+                dup_idx = None
+                for i, existing in enumerate(items):
+                    if _is_dup_header(existing["raw"], raw_for_match):
+                        dup_idx = i
+                        break
+                if dup_idx is None:
+                    items.append(cand)
+                else:
+                    items[dup_idx] = cand
                 idx += 1
     return items
 

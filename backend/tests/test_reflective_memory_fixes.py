@@ -284,3 +284,52 @@ def test_guardrail_pretool_injects_once_for_code_and_skips_tier0_files(tmp_path)
 def test_guardrail_pretool_parses_as_python39():
     src = (REPO_ROOT / "scripts/guardrail_pretool.py").read_text(encoding="utf-8")
     ast.parse(src, feature_version=(3, 9))
+
+
+@pytest.mark.asyncio
+async def test_h2_gotcha_headings_parsed_and_duplicate_codes_deduplicated(tmp_path):
+    """NC-PKB-039: verify `## GOTCHA-*` parsing, header enrichment, and duplicate collapsing."""
+    content = (
+        "---\nid: AGY-REMOTE-HUB-GOTCHAS\nproject: AGY-Remote-Hub\n---\n"
+        "## 1. General Notes\n\n"
+        "### [GOTCHA-AGY-011] Mermaid SVG 16x16 trong container display none\n"
+        "- **Cách xử lý**: Render khi visible.\n\n"
+        "### [GOTCHA-AGY-011] Lỗi Mất Đồng Bộ Điều Hướng Mobile Drawer\n"
+        "- **Cách xử lý**: Sync drawer state.\n\n"
+        "### [GOTCHA-AGY-046] Trùng step_index trong Transcript & keepPreviousData\n"
+        "- **Bối cảnh**: Đè chữ.\n\n"
+        "### [GOTCHA-AGY-046] Lỗi Đè Chữ Do Trùng step_index & keepPreviousData\n"
+        "- **Bối cảnh**: Bản tóm tắt lặp lại.\n\n"
+        "## GOTCHA-AGY-047\n"
+        "- **Ngày ghi nhận:** 2026-11-22\n"
+        "- **Bối cảnh:** Khởi động đồng thời nhiều phiên agy CLI gây race rename json.tmp.\n\n"
+        "## GOTCHA-AGY-048\n"
+        "- **Ngày ghi nhận:** 2026-11-22\n"
+        "- **Bối cảnh:** Reload Multi-Slot validator chặn dynamic slot >= 3.\n"
+    )
+    store = _MultiDocStore({"AGY-REMOTE-HUB-GOTCHAS": SpecDocument("AGY-REMOTE-HUB-GOTCHAS", "AGY", content)})
+    setup_mcp_context(ToolContext(retriever=_EmptyRetriever(), documents=store))
+    server = create_mcp_server()
+
+    res = await server.call_tool("recall_guardrails", {"project": "AGY-Remote-Hub"})
+    assert not res.is_error
+    text = res.content[0].text
+    assert "GOTCHA-AGY-048" in text
+    assert "GOTCHA-AGY-047" in text
+    assert text.count("GOTCHA-AGY-046") == 1
+    assert "Mermaid SVG" in text
+    assert "Mobile Drawer" in text  # distinct topics sharing 011 must both survive
+    assert "Khởi động đồng thời" in text  # enriched from body snippet
+
+    # Verify project_brief.py sees ## GOTCHA-AGY-047/048 and deduplicates 046
+    pb = _load_script("pb_nc039_test", "scripts/project_brief.py")
+    repo = tmp_path / "agy"
+    repo.mkdir()
+    kb_dir = tmp_path / "knowledge"
+    kb_dir.mkdir()
+    (kb_dir / "AGY-REMOTE-HUB-GOTCHAS.md").write_text(content, encoding="utf-8")
+    sec = pb.guardrails_section(pb.Project("AGY-Remote-Hub", repo, ""), knowledge_dir=kb_dir, max_items=5)
+    assert "GOTCHA-AGY-048: Reload Multi-Slot" in sec
+    assert "GOTCHA-AGY-047: Khởi động đồng thời" in sec
+    assert sec.count("GOTCHA-AGY-046") == 1
+

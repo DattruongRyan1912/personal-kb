@@ -68,15 +68,15 @@ _STOPWORDS = {
 
 
 def is_constraint_header(s: str) -> bool:
-    """Identify if a line denotes a negative constraint or gotcha header."""
+    """Identify if a line denotes a negative constraint or gotcha header (supports `- **`, `##`, `###`)."""
     s = s.strip()
     if s.startswith(("- **[FORBIDDEN]", "- **[CAUTION]", "- **[MANDATORY]", "- **[INVARIANT]")):
         return True
-    if re.match(r"^-\s+\*\*\[?(?:NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)", s, re.IGNORECASE):
+    if re.match(r"^-\s+\*\*\[?(?:NC-[A-Z0-9]+-\d+|G-[A-Z0-9]+-\d+|GOTCHA-[A-Z0-9]+-\d+)", s, re.IGNORECASE):
         return True
-    if re.match(r"^###\s+.*\[?(?:NC-[A-Z]+-\d+|G-[A-Z]+-\d+|GOTCHA-[A-Z]+-\d+)", s, re.IGNORECASE):
+    if re.match(r"^#{2,3}\s+.*\[?(?:NC-[A-Z0-9]+-\d+|G-[A-Z0-9]+-\d+|GOTCHA-[A-Z0-9]+-\d+)\b", s, re.IGNORECASE):
         return True
-    if re.match(r"^###\s+\[?(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]?", s, re.IGNORECASE):
+    if re.match(r"^#{2,3}\s+\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]", s, re.IGNORECASE):
         return True
     if re.match(r"^###\s+Cạm bẫy", s, re.IGNORECASE):
         return True
@@ -150,6 +150,51 @@ async def resolve_gotcha_docs(documents: Any, project: str) -> list[Any]:
     return found
 
 
+def _constraint_identity(header: str) -> tuple[str, str, set[str]]:
+    """Extract (code_id, normalized_title, significant_title_words) for duplicate detection."""
+    m = _CODE_RE.search(header)
+    code = m.group(1).upper() if m else ""
+    title = re.sub(r"^#{1,6}\s+|^-\s+", "", header.strip())
+    title = _CODE_RE.sub("", title)
+    title = re.sub(r"\[(?:FORBIDDEN|CAUTION|MANDATORY|INVARIANT)\]", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"[^\w\sÀ-ỹ]", " ", title.lower())
+    words = [w for w in title.split() if len(w) >= 3 and w not in _STOPWORDS]
+    return code, " ".join(title.split()), set(words)
+
+
+def _is_duplicate_constraint(a_hdr: str, b_hdr: str) -> bool:
+    code_a, title_a, words_a = _constraint_identity(a_hdr)
+    code_b, title_b, words_b = _constraint_identity(b_hdr)
+    if title_a and title_a == title_b:
+        return True
+    if words_a and words_b:
+        overlap = len(words_a & words_b)
+        if code_a and code_a == code_b and overlap >= 2:
+            return True
+        union = len(words_a | words_b)
+        if union >= 4 and (overlap / union) >= 0.7:
+            return True
+    return False
+
+
+def _dedupe_constraints(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse copy-pasted or re-summarized duplicate constraints while preserving distinct same-ID rules."""
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        matched_idx: int | None = None
+        for idx, existing in enumerate(kept):
+            if _is_duplicate_constraint(existing["header"], item["header"]):
+                matched_idx = idx
+                break
+        if matched_idx is None:
+            kept.append(item)
+        else:
+            existing = kept[matched_idx]
+            if len(item.get("body", [])) >= len(existing.get("body", [])):
+                kept[matched_idx] = item
+    return kept
+
+
 def parse_constraints(docs: list[Any]) -> list[dict[str, Any]]:
     """Parse negative constraints from one or more gotcha SpecDocuments in chronological order.
 
@@ -192,7 +237,7 @@ def parse_constraints(docs: list[Any]) -> list[dict[str, Any]]:
         if current_item:
             constraints.append(current_item)
 
-    return constraints
+    return _dedupe_constraints(constraints)
 
 
 def format_constraint_summary_line(item: dict[str, Any], max_len: int = 115) -> str:
@@ -208,6 +253,20 @@ def format_constraint_summary_line(item: dict[str, Any], max_len: int = 115) -> 
         line = cleaned
     else:
         line = raw
+    # Enrich code-only headers (e.g., "## GOTCHA-AGY-047") using first meaningful body bullet
+    remainder = _CODE_RE.sub("", line).strip(" []:-—")
+    if len(remainder) < 5 and item.get("body"):
+        for b in item["body"]:
+            txt = re.sub(r"^-\s+", "", b).replace("**", "").strip()
+            txt = re.sub(
+                r"^(?:Ngày ghi nhận|Ngày|Bối cảnh|Hiện tượng(?:\s*&\s*Triệu chứng)?)\s*:\s*",
+                "",
+                txt,
+                flags=re.IGNORECASE,
+            ).strip()
+            if txt and not re.match(r"^\d{4}-\d{2}-\d{2}$", txt):
+                line = f"{line}: {txt}"
+                break
     line = " ".join(line.split())
     if len(line) > max_len:
         line = line[: max_len - 1].rstrip() + "…"
