@@ -55,6 +55,14 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
     2. *Dynamic Project-Scoped Mapping:* Tra cứu toàn bộ gotcha docs khớp dự án (alias + frontmatter) và chỉ trả exemplar thuộc đúng dự án (không ép mẫu khác ngôn ngữ).
     3. *Programmatic Push & Health Guard:* `project_brief.py` đẩy sẵn `Guardrails Index` + kiểm tra nhanh `:8000/health` ngay đầu phiên; `worklog_guard.py` fallback ghi thẳng `kb-postgres` khi HTTP :8000 unreachable.
 
+- **[FORBIDDEN] [NC-PKB-039] [Guardrail Heading Level Drift (`##` vs `###`), Duplicate Code Slots & `.gitignore` Vector Sync Lag]:**
+  - **CẤM** bỏ qua tiêu đề cấp 2 (`## GOTCHA-*` / `## NC-*`) khi phân tích gotchas hoặc để các mã `NC-*/GOTCHA-*` trùng lặp trong cùng tài liệu chiếm nhiều slot trong `Top-3`/`Top-5`.
+  - **NGUYÊN NHÂN GỐC RỄ (RCA):**
+    1. Phiên `agy-remote-hub` ghi `GOTCHA-AGY-047`, `048`, `049` bằng heading cấp 2 (`## GOTCHA-AGY-047`), nhưng parser `is_constraint_header()` (`reflective_memory.py`) và `_CONSTRAINT_HEADING_RE` (`project_brief.py`) chỉ khớp cấp 3 (`###`), khiến 3 mục mới nhất bị bỏ sót.
+    2. Trong `AGY-REMOTE-HUB-GOTCHAS.md`, mục `[GOTCHA-AGY-046]` bị lặp 2 lần nên chiếm 2/5 slot đầu của `Guardrails hoạt động`.
+    3. File `/knowledge/AGY-REMOTE-HUB-GOTCHAS.md` nằm trong `.gitignore` của `personal-kb`, nên bản lưu trong bảng `documents` Postgres (`104,366 B`) bị trễ so với bản trên đĩa (`119,399 B`) khi commit.
+  - **BẮT BUỘC:** Hỗ trợ nhận diện cả `##` và `###` khi có mã `NC-*/GOTCHA-*/G-`, khử trùng lặp theo mã ID trước khi cắt Top-N, và định kỳ re-ingest hoặc bỏ chặn `.gitignore` cho tài liệu gotchas đang hoạt động.
+
 ---
 
 ## 3. Ràng buộc Kỹ thuật AST CodeGraph & Ingestion (Code Intelligence Guardrails)
