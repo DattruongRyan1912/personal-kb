@@ -292,7 +292,12 @@ class ProposalStore:
             apply_to_spec(proposal, spec_file)
             log.info("[ProposalStore] Proposal %s AUTO-APPROVED and applied to %s", proposal_id, spec_id)
         else:
-            log.info("[ProposalStore] Created proposal %s for spec %s (status: %s)", proposal_id, spec_id, proposal.status)
+            log.info(
+                "[ProposalStore] Created proposal %s for spec %s (status: %s)",
+                proposal_id,
+                spec_id,
+                proposal.status,
+            )
 
         path = self._proposal_path(proposal_id)
         path.write_text(json.dumps(proposal.model_dump(), indent=2, ensure_ascii=False), encoding="utf-8")

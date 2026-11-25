@@ -5,8 +5,8 @@ project: Personal-KB
 memory_tier: reflective
 status: APPROVED
 author: "Senior Architect & QA Advisor"
-version: "1.6.0"
-last_updated: "2026-11-22"
+version: "1.7.0"
+last_updated: "2026-11-25"
 ---
 
 # Personal-KB Agent Guardrails & Negative Constraints
@@ -62,6 +62,14 @@ Tài liệu này định nghĩa các **Ràng buộc phủ định (Negative Cons
     2. Trong `AGY-REMOTE-HUB-GOTCHAS.md`, mục `[GOTCHA-AGY-046]` bị lặp 2 lần nên chiếm 2/5 slot đầu của `Guardrails hoạt động`.
     3. File `/knowledge/AGY-REMOTE-HUB-GOTCHAS.md` nằm trong `.gitignore` của `personal-kb`, nên bản lưu trong bảng `documents` Postgres (`104,366 B`) bị trễ so với bản trên đĩa (`119,399 B`) khi commit.
   - **BẮT BUỘC:** Hỗ trợ nhận diện cả `##` và `###` khi có mã `NC-*/GOTCHA-*/G-`, khử trùng lặp theo mã ID trước khi cắt Top-N, và định kỳ re-ingest hoặc bỏ chặn `.gitignore` cho tài liệu gotchas đang hoạt động.
+
+- **[FORBIDDEN] [NC-PKB-040] [Auto-Start KB Backend Policy, Byte-Level Vector Sync Guard & Read-Only Stop-Hook Precision]:**
+  - **CẤM** giữ trạng thái chờ thủ công khi `kb-backend` (`:8000`) dừng trong lúc `kb-postgres` đang chạy, và **CẤM** tự ý bật `kb-frontend` (`:3000`) trong hook tự động khi AI không dùng giao diện web.
+  - **CẤM** chỉ kiểm tra tập hợp `spec_id` mà bỏ qua sai lệch dung lượng byte giữa file `*-GOTCHAS.md` bị `.gitignore` trên đĩa và bảng `documents` trong `kb-postgres` (`NC-PKB-039`).
+  - **CẤM** kích hoạt Stop hook báo `RCA` giả trên các phiên chỉ đọc (`not changed and not rca_command`) chỉ vì câu trả lời nhắc tên file `*-GOTCHAS.md` hoặc từ khóa mô tả kiến trúc mà prompt người dùng không điều tra lỗi.
+  - **BẮT BUỘC:**
+    1. `project_brief.py` tự kích hoạt nền `docker start kb-backend` (có cooldown stamp, không bật `kb-frontend`) khi `:8000/health` không phản hồi; Agent được cấp quyền sẵn bật `kb-backend` khi cần.
+    2. `scripts/doctor.py` và `agent-config-doctor` đối chiếu `octet_length(content)` 1:1 giữa `documents` và đĩa; `worklog_guard.py` / `auto_ingest_hook.sh` tự động kích hoạt nền `scripts/ingest.sh` khi phát hiện `knowledge/*.md` mới hơn stamp `/tmp/pkb-last-ingest.stamp`.
 
 ---
 

@@ -904,9 +904,99 @@ def test_git_commits_include_short_date(git_repo):
     assert _re.search(r"- [0-9a-f]{7,} \d{4}-\d{2}-\d{2} datecheck", out), out
 
 
-@pytest.mark.parametrize("path", [SCRIPT, SCRIPT.parents[1] / "integrations/agy-brief-plugin/inject.py"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        SCRIPT,
+        SCRIPT.parents[1] / "integrations/agy-brief-plugin/inject.py",
+        SCRIPT.parents[1] / "scripts/worklog_guard.py",
+        SCRIPT.parents[1] / "scripts/doctor.py",
+    ],
+)
 def test_host_scripts_parse_as_python39(path):
     ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+
+def test_try_autostart_kb_backend_cooldown_and_oserror(tmp_path, monkeypatch):
+    stamp = tmp_path / "autostart.stamp"
+    cmds = []
+
+    def fake_popen(cmd, **kw):
+        cmds.append(cmd)
+        return None
+
+    monkeypatch.setattr(pb.subprocess, "Popen", fake_popen)
+    assert pb._try_autostart_kb_backend(stamp_path=stamp, cooldown_sec=30.0) is True
+    assert cmds == [["docker", "start", "kb-backend"]]
+    assert "kb-frontend" not in cmds[0]
+    assert stamp.is_file()
+
+    # Cooldown suppresses second spawn
+    assert pb._try_autostart_kb_backend(stamp_path=stamp, cooldown_sec=30.0) is True
+    assert len(cmds) == 1
+
+    # OSError returns False and does NOT write stamp
+    stamp2 = tmp_path / "fail.stamp"
+
+    def fail_popen(cmd, **kw):
+        raise OSError("docker missing")
+
+    monkeypatch.setattr(pb.subprocess, "Popen", fail_popen)
+    assert pb._try_autostart_kb_backend(stamp_path=stamp2, cooldown_sec=30.0) is False
+    assert not stamp2.is_file()
+
+
+def test_kb_health_line_autostart_guards_and_recovery(monkeypatch):
+    srv = _Server(BaseHTTPRequestHandler)
+    dead_url = srv.url
+    srv.close()
+
+    started = []
+    monkeypatch.setattr(pb, "_try_autostart_kb_backend", lambda: started.append(True) or True)
+    monkeypatch.setattr(pb.time, "sleep", lambda _: None)
+
+    line = pb.kb_health_line(dead_url, autostart=True)
+    assert started == [True]
+    assert "tự động kích hoạt nền: docker start kb-backend" in line
+
+    # Env guard & remote host guard (when PYTEST_CURRENT_TEST is cleared)
+    started.clear()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    calls = {"n": 0}
+
+    def fake_urlopen(url, timeout=0.2):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("offline")
+
+        class _OkResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return _OkResp()
+
+    monkeypatch.setattr(pb.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("KB_AUTOSTART_BACKEND", "0")
+    line_off = pb.kb_health_line("http://127.0.0.1:8000")
+    assert started == []
+    assert "⚠️ KB Health:" in line_off
+
+    monkeypatch.setenv("KB_AUTOSTART_BACKEND", "1")
+    # Remote URL must NOT trigger local docker start
+    calls["n"] = 0
+    remote_line = pb.kb_health_line("https://remote.example.com")
+    assert started == [] and "⚠️ KB Health:" in remote_line
+
+    # Local URL recovers to "" when second probe after sleep returns 200
+    calls["n"] = 0
+    recovered = pb.kb_health_line("http://127.0.0.1:8000")
+    assert started == [True]
+    assert recovered == ""
 
 
 @pytest.mark.parametrize(

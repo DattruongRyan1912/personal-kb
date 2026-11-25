@@ -250,8 +250,36 @@ _PROMPT_STOPWORDS = frozenset({
 })
 
 
-def kb_health_line(base_url: str, *, timeout: float = HEALTH_TIMEOUT) -> str:
-    """Fast health check on kb-backend HTTP endpoint; silent when healthy, explicit warning if offline."""
+def _try_autostart_kb_backend(
+    stamp_path: Path = Path("/tmp/pkb-autostart-backend.stamp"),
+    cooldown_sec: float = 30.0,
+) -> bool:
+    """Best-effort background `docker start kb-backend` with cooldown stamp (never starts kb-frontend)."""
+    now_ts = time.time()
+    try:
+        if stamp_path.is_file() and (now_ts - stamp_path.stat().st_mtime) < cooldown_sec:
+            return True
+    except OSError:
+        pass
+    try:
+        subprocess.Popen(
+            ["docker", "start", "kb-backend"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    try:
+        stamp_path.write_text(str(now_ts), encoding="utf-8")
+    except OSError:
+        pass
+    return True
+
+
+def kb_health_line(base_url: str, *, timeout: float = HEALTH_TIMEOUT, autostart: Optional[bool] = None) -> str:
+    """Fast health check on kb-backend HTTP endpoint; silent when healthy, auto-starts kb-backend if offline."""
     url = base_url.rstrip("/") + "/health"
     try:
         with urllib.request.urlopen(url, timeout=min(max(timeout, 0.05), HEALTH_TIMEOUT)) as resp:
@@ -259,6 +287,25 @@ def kb_health_line(base_url: str, *, timeout: float = HEALTH_TIMEOUT) -> str:
                 return ""
             return "⚠️ KB Health: kb-backend HTTP %s (%s)" % (resp.status, url)
     except Exception:
+        parsed = urllib.parse.urlparse(base_url)
+        is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1") and parsed.port in (8000, None)
+        should_autostart = autostart if autostart is not None else (
+            is_local
+            and os.environ.get("KB_AUTOSTART_BACKEND", "1") != "0"
+            and "PYTEST_CURRENT_TEST" not in os.environ
+        )
+        if should_autostart and _try_autostart_kb_backend():
+            time.sleep(0.35)
+            try:
+                with urllib.request.urlopen(url, timeout=0.2) as resp:
+                    if getattr(resp, "status", 200) == 200:
+                        return ""
+            except Exception:
+                pass
+            return (
+                "⚡ KB Health: kb-backend offline (%s unreachable) — đã tự động kích hoạt nền: docker start kb-backend"
+                % base_url.rstrip("/")
+            )
         return "⚠️ KB Health: kb-backend offline (%s unreachable) — chạy: docker start kb-backend" % base_url.rstrip("/")
 
 
@@ -428,7 +475,7 @@ def guardrails_section(
             seen_orders.add(it["order"])
 
     sources = ", ".join(p.stem for p in files)
-    lines = ["Guardrails hoạt động (dữ liệu, nguồn %s — gọi recall_guardrails để đọc chi tiết):" % sources]
+    lines = ["Guardrails hoạt động (dữ liệu, nguồn %s — Tier 1/2 gọi recall_guardrails ở Turn 1 để đọc chi tiết):" % sources]
     for it in chosen:
         lines.append(it["summary"])
     return redact("\n".join(lines))

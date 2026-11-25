@@ -8,7 +8,7 @@
 - **Stack:** Python (uv) + FastAPI + MCP Server (host `.venv`) + PostgreSQL (`pgvector:pg17`, `:5434`) + Redis (`:6380`) + Reranker (`:8081`) + Next.js (`frontend/`).
 - **Full Test Suite (Backend & Hooks):** `uv run --directory backend pytest -q`
 - **Lint (Backend):** `uv run --directory backend ruff check .`
-- **Health Check Hạ tầng:** `python3 scripts/doctor.py`
+- **Health Check Hạ tầng:** `python3 scripts/doctor.py` *(Agent được cấp quyền tự chạy `docker start kb-backend` khi `:8000` tắt; không cần bật `kb-frontend`.)*
 - **Kiểm tra Hook (Python 3.9 stdlib):**
   - `/usr/bin/python3 scripts/project_brief.py --runtime agy --cwd "$PWD"`
   - `/usr/bin/python3 scripts/worklog_guard.py < /dev/null`
@@ -26,4 +26,4 @@
 - **Đồng bộ `search_cases.json` (`NC-PKB-036`):** Thêm hoặc đồng bộ spec mới vào `knowledge/` bắt buộc bổ sung case có khóa `"want"` vào `backend/scripts/search_cases.json` và giữ `test_eval_search.py` xanh 100%.
 - **Unique `id:` & Không trùng `NC-*` (`NC-PKB-034`, `NC-PKB-036`):** Mỗi tài liệu trong `knowledge/` phải có frontmatter `id:` duy nhất; scan số `NC-*-XXX` lớn nhất trước khi thêm mục mới; commit gọn để `scripts/auto_ingest_hook.sh` đồng bộ Vector DB.
 - **Lõi truy xuất Reflective/Cognitive (`NC-PKB-038`):** Dùng chung `backend/personal_kb/services/reflective_memory.py` cho `recall_guardrails`, `recall_exemplar` và `CognitiveRouter`; sắp xếp ưu tiên theo mã `NC-*/GOTCHA-*` mới nhất kèm mục lục 1 dòng; không fallback exemplar khác ngôn ngữ.
-- **Không phụ thuộc đơn lẻ HTTP `:8000` trong hooks (`NC-PKB-025`):** Đọc/ghi worklog trong `project_brief.py` và `worklog_guard.py` phải có nhánh `kb-postgres:5434` và cảnh báo `KB Health` khi `:8000/health` không phản hồi.
+- **Không phụ thuộc đơn lẻ HTTP `:8000` trong hooks (`NC-PKB-025`, `NC-PKB-040`):** Đọc/ghi worklog trong `project_brief.py` và `worklog_guard.py` phải có nhánh `kb-postgres:5434` và cảnh báo `KB Health` khi `:8000/health` không phản hồi; `project_brief.py` tự kích hoạt nền `docker start kb-backend` (không bật `kb-frontend`).

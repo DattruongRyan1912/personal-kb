@@ -34,4 +34,5 @@ else
   ./.venv/bin/python -m scripts.ingest_sdd_to_vector ../knowledge
 fi
 
+touch /tmp/pkb-last-ingest.stamp 2>/dev/null || true
 echo "=== Ingestion completed successfully! ==="

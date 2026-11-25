@@ -89,6 +89,39 @@ def check_documents(stored, on_disk):
     return False, f"{stored} documents, {stored - on_disk} not on disk any more: delete them in the Data Hub"
 
 
+def check_document_freshness(stored_sizes, disk_sizes):
+    """Compare UTF-8 byte lengths between PostgreSQL `documents` and disk markdown files (NC-PKB-039)."""
+    if hasattr(stored_sizes, "returncode"):
+        if stored_sizes.returncode != 0:
+            err = (stored_sizes.stderr or stored_sizes.stdout).strip().splitlines()
+            msg = err[0] if err else f"exit {stored_sizes.returncode}"
+            return False, f"kb-postgres unreachable or offline ({msg})"
+        parsed = {}
+        for line in stored_sizes.stdout.splitlines():
+            if "|" in line:
+                sid, sz = line.split("|", 1)
+                if sid.strip() and sz.strip().isdigit():
+                    parsed[sid.strip()] = int(sz.strip())
+        stored_sizes = parsed
+
+    missing = []
+    drifted = []
+    for sid, disk_b in sorted(disk_sizes.items()):
+        db_b = stored_sizes.get(sid)
+        if db_b is None:
+            missing.append(sid)
+        elif db_b != disk_b:
+            drifted.append(f"{sid}({disk_b - db_b:+d}B)")
+    if not missing and not drifted:
+        return True, f"{len(disk_sizes)} documents byte-synced with PostgreSQL"
+    parts = []
+    if missing:
+        parts.append(f"missing in DB {', '.join(missing[:4])}")
+    if drifted:
+        parts.append(f"byte drift on {', '.join(drifted[:4])}")
+    return False, f"{'; '.join(parts)}: ./scripts/ingest.sh"
+
+
 def reranker_level(scores):
     if isinstance(scores, list) and scores:
         return "OK", "answers on :8081"
@@ -130,19 +163,24 @@ def _read_json(path):
 
 
 def _specs_on_disk_ids():
+    return set(_specs_on_disk_sizes().keys())
+
+
+def _specs_on_disk_sizes():
     import re
 
-    ids = set()
+    sizes = {}
     for p in (REPO / "knowledge").rglob("*.md"):
-        if "proposals" in p.parts:
+        if "proposals" in p.parts or p.name.startswith("."):
             continue
         try:
             text = p.read_text(encoding="utf-8")
             m = re.search(r"^id:\s*([^\n\r]+)", text, re.MULTILINE)
-            ids.add(m.group(1).strip().strip("\"'") if m else p.stem)
+            sid = m.group(1).strip().strip("\"'") if m else p.stem
+            sizes[sid] = len(text.encode("utf-8"))
         except OSError:
-            ids.add(p.stem)
-    return ids
+            sizes[p.stem] = 0
+    return sizes
 
 
 def _specs_on_disk():
@@ -165,11 +203,18 @@ def main():
     add("claude code mcp", lambda: check_mcp_entry(_read_json(CODE_CONFIG), REPO))
     level, verdict = mcp_runtime_level(MCP_PYTHON)
     results.append((level, "mcp runtime", verdict))
+    disk_sizes = _specs_on_disk_sizes()
     id_sql = "select spec_id from documents order by spec_id"
     add("documents", lambda: check_documents(
         _run("docker", "exec", "kb-postgres", "sh", "-c",
              f'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "{id_sql}"'),
-        _specs_on_disk_ids(),
+        set(disk_sizes.keys()),
+    ))
+    size_sql = "select spec_id || '|' || octet_length(content) from documents order by spec_id"
+    add("document freshness", lambda: check_document_freshness(
+        _run("docker", "exec", "kb-postgres", "sh", "-c",
+             f'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "{size_sql}"'),
+        disk_sizes,
     ))
     try:
         scores = _http(RERANKER + "/rerank", {"query": "a", "texts": ["a"]})

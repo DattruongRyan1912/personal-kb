@@ -146,3 +146,36 @@ def test_mcp_without_the_host_venv_is_a_warning_that_says_how_to_fix_it(tmp_path
 def test_the_report_exits_one_only_on_a_failure():
     assert doctor.exit_code([("OK", "a", ""), ("WARN", "b", "")]) == 0
     assert doctor.exit_code([("OK", "a", ""), ("FAIL", "b", "")]) == 1
+
+
+def test_check_document_freshness_detects_byte_drift_and_passes_when_synced():
+    import subprocess
+
+    ok, verdict = doctor.check_document_freshness({"A": 100, "B": 250}, {"A": 100, "B": 250})
+    assert ok is True
+    assert "2 documents byte-synced" in verdict
+
+    ok, verdict = doctor.check_document_freshness({"A": 100, "B": 200}, {"A": 100, "B": 260})
+    assert ok is False
+    assert "B(+60B)" in verdict
+    assert "./scripts/ingest.sh" in verdict
+
+    # Empty or missing spec_id must NOT false-pass
+    ok, verdict = doctor.check_document_freshness({}, {"A": 100})
+    assert ok is False
+    assert "missing in DB A" in verdict
+
+    ok, verdict = doctor.check_document_freshness({"A": 100}, {"A": 100, "B": 250})
+    assert ok is False
+    assert "missing in DB B" in verdict
+
+    # CompletedProcess handling
+    ok_proc = subprocess.CompletedProcess(args=["docker"], returncode=0, stdout="A|100\nB|250\n", stderr="")
+    assert doctor.check_document_freshness(ok_proc, {"A": 100, "B": 250})[0] is True
+
+    fail_proc = subprocess.CompletedProcess(
+        args=["docker"], returncode=1, stdout="", stderr="container kb-postgres is not running"
+    )
+    ok, verdict = doctor.check_document_freshness(fail_proc, {"A": 100})
+    assert ok is False
+    assert "kb-postgres unreachable or offline" in verdict

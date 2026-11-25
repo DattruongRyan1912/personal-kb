@@ -398,3 +398,82 @@ def test_rca_fallback_records_kind_gotcha(tmp_path, projects):
     [entry] = posted
     assert entry["kind"] == "gotcha"
     assert "[tự động RCA/Gotcha]" in entry["summary"]
+
+
+def test_readonly_summary_mentioning_gotchas_file_is_not_held_as_rca(tmp_path, projects):
+    config, repo = projects
+    path = transcript(
+        tmp_path,
+        user("đánh giá hiệu quả công việc gần đây của agent config và personal-kb"),
+        tool("Read", file_path=str(repo / "AGENTS.md")),
+        tool_result(),
+        reply("Đã đối chiếu PKB-GOTCHAS.md và các bản vá RCA gần đây; hệ thống hoạt động ổn định."),
+    )
+
+    assert wg.decide(hook(path, repo), config, post=None) is None
+
+
+def test_readonly_rca_cue_without_rca_command_is_still_held(tmp_path, projects):
+    config, repo = projects
+    path = transcript(
+        tmp_path,
+        user("tại sao service bị treo khi reload?"),
+        tool("Read", file_path=str(repo / "service.py")),
+        tool_result(),
+        reply("Nguyên nhân gốc là deadlock giữa lock A và lock B."),
+    )
+
+    verdict = wg.decide(hook(path, repo), config, post=None)
+    assert verdict is not None and verdict["decision"] == "block"
+    assert "gotcha" in verdict["reason"].lower()
+
+
+def test_maybe_trigger_background_ingest_respects_stamps_and_filters(tmp_path, monkeypatch):
+    import os
+    import time
+
+    repo = tmp_path / "pkb"
+    kb_dir = repo / "knowledge"
+    (kb_dir / "proposals").mkdir(parents=True)
+    (kb_dir / "templates").mkdir(parents=True)
+    (repo / "scripts").mkdir(parents=True)
+    ingest_sh = repo / "scripts" / "ingest.sh"
+    ingest_sh.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+
+    stamp = tmp_path / "last.stamp"
+    attempt = tmp_path / "attempt.stamp"
+    monkeypatch.setattr(wg, "HOOK_LOG_PATH", tmp_path / "hook.log")
+
+    spawned = []
+    monkeypatch.setattr(wg.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd))
+
+    # 1. Only proposals / dotfiles -> ignored
+    (kb_dir / "proposals" / "PROP-1.md").write_text("p", encoding="utf-8")
+    (kb_dir / ".hidden.md").write_text("h", encoding="utf-8")
+    assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is False
+    assert spawned == []
+
+    # 2. Templates or spec newer than stamp -> triggers Popen, writes attempt (NOT success stamp)
+    tpl = kb_dir / "templates" / "pr.md"
+    tpl.write_text("t", encoding="utf-8")
+    assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is True
+    assert spawned == [["/bin/bash", str(ingest_sh)]]
+    assert attempt.is_file()
+    assert not stamp.is_file()
+
+    # 3. Cooldown prevents duplicate spawn
+    assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, cooldown_sec=60.0, force_in_test=True) is False
+    assert len(spawned) == 1
+
+    # 4. File older than success stamp -> no spawn
+    attempt.unlink()
+    stamp.write_text("1", encoding="utf-8")
+    future = time.time() + 100
+    os.utime(stamp, (future, future))
+    assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is False
+
+    # 5. KB_AUTO_INGEST=0 disables trigger
+    monkeypatch.setenv("KB_AUTO_INGEST", "0")
+    now = future + 100
+    os.utime(tpl, (now, now))
+    assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is False

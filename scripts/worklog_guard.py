@@ -22,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -46,6 +47,15 @@ _RCA_CMD_RE = re.compile(
     r"\b(codesign\s+-[dv]|spctl\s+--assess|tccutil\b|security\s+find-identity)",
     re.IGNORECASE,
 )
+_RCA_PROMPT_CUE_RE = re.compile(
+    r"\b(lỗi|bug|fail\w*|crash\w*|tại\s+sao|vì\s+sao|nguyên\s+nhân|rca|root[\s_-]?cause|"
+    r"sự\s+cố|hỏng|mất\s+quyền|deadlock|desync|treo|kẹt|khắc\s+phục|debug|kiểm\s+tra\s+lỗi)\b",
+    re.IGNORECASE,
+)
+_GOTCHA_FILENAME_RE = re.compile(r"\b[A-Z0-9_-]*GOTCHAS?\.md\b", re.IGNORECASE)
+INGEST_STAMP_PATH = Path("/tmp/pkb-last-ingest.stamp")
+INGEST_ATTEMPT_STAMP_PATH = Path("/tmp/pkb-ingest-attempt.stamp")
+INGEST_COOLDOWN_SEC = 60.0
 
 
 class Turn:
@@ -66,10 +76,15 @@ class Turn:
 
     @property
     def is_rca(self) -> bool:
+        if self.rca_command:
+            return True
+        clean_prompt = _GOTCHA_FILENAME_RE.sub("", self.prompt)
+        clean_reply = _GOTCHA_FILENAME_RE.sub("", self.reply)
+        if self.changed:
+            return bool(_RCA_TEXT_RE.search(clean_prompt) or _RCA_TEXT_RE.search(clean_reply))
         return bool(
-            self.rca_command
-            or _RCA_TEXT_RE.search(self.prompt)
-            or _RCA_TEXT_RE.search(self.reply)
+            (_RCA_TEXT_RE.search(clean_prompt) or _RCA_PROMPT_CUE_RE.search(clean_prompt))
+            and (_RCA_TEXT_RE.search(clean_prompt) or _RCA_TEXT_RE.search(clean_reply))
         )
 
     @property
@@ -446,6 +461,69 @@ def post_worklog(entry: dict, *, base_url: str, allow_pg_fallback: bool = True) 
         return False
 
 
+def _maybe_trigger_background_ingest(
+    knowledge_dir: Path = pb.DEFAULT_KNOWLEDGE,
+    stamp_path: Path = INGEST_STAMP_PATH,
+    attempt_stamp_path: Path = INGEST_ATTEMPT_STAMP_PATH,
+    cooldown_sec: float = INGEST_COOLDOWN_SEC,
+    *,
+    force_in_test: bool = False,
+) -> bool:
+    """Trigger scripts/ingest.sh in background when any knowledge/*.md (incl. gitignored) is newer than stamp."""
+    if (not force_in_test and "PYTEST_CURRENT_TEST" in os.environ) or os.environ.get("KB_AUTO_INGEST", "1") == "0":
+        return False
+    if not knowledge_dir.is_dir():
+        return False
+    ingest_script = knowledge_dir.parent / "scripts" / "ingest.sh"
+    if not ingest_script.is_file():
+        return False
+    max_mtime = 0.0
+    for md in knowledge_dir.rglob("*.md"):
+        if "proposals" in md.parts or md.name.startswith("."):
+            continue
+        try:
+            mt = md.stat().st_mtime
+            if mt > max_mtime:
+                max_mtime = mt
+        except OSError:
+            continue
+    if max_mtime <= 0.0:
+        return False
+    try:
+        stamp_mtime = stamp_path.stat().st_mtime if stamp_path.is_file() else 0.0
+    except OSError:
+        stamp_mtime = 0.0
+    if max_mtime <= stamp_mtime + 2.0:
+        return False
+    now_ts = time.time()
+    try:
+        if attempt_stamp_path.is_file() and (now_ts - attempt_stamp_path.stat().st_mtime) < cooldown_sec:
+            return False
+    except OSError:
+        pass
+    try:
+        HOOK_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = open(str(HOOK_LOG_PATH.parent / "auto_ingest.log"), "a", encoding="utf-8")
+        try:
+            subprocess.Popen(
+                ["/bin/bash", str(ingest_script)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        finally:
+            log_fh.close()
+        try:
+            attempt_stamp_path.write_text(str(now_ts), encoding="utf-8")
+        except OSError:
+            pass
+        return True
+    except OSError as exc:
+        _log_hook_warning(f"auto-ingest trigger failed: {exc}")
+        return False
+
+
 def main() -> None:
     try:
         hook = json.loads(sys.stdin.read() or "{}")
@@ -453,6 +531,8 @@ def main() -> None:
         return
     base_url = os.environ.get("KB_API_URL", pb.DEFAULT_BASE_URL)
     verdict = decide(hook, pb.DEFAULT_PROJECTS, post=lambda entry: post_worklog(entry, base_url=base_url))
+    if verdict is None:
+        _maybe_trigger_background_ingest()
     if verdict:
         print(json.dumps(verdict, ensure_ascii=False))  # noqa: T201 - the hook answers on stdout
     elif "transcriptPath" in hook:

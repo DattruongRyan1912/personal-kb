@@ -155,6 +155,7 @@ async def test_mcp_propose_knowledge_update_tool(mcp_context):
     import re
     import uuid
     from pathlib import Path
+
     from personal_kb.services.proposals import ProposalStore, resolve_spec_path
 
     # Save original spec content to prevent side-effect dirtying of the git working tree
