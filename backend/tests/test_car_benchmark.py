@@ -195,8 +195,21 @@ class DummyDocs:
     def __init__(self):
         from pathlib import Path
 
-        gotchas_path = Path(__file__).resolve().parents[2] / "knowledge" / "Demo-Core" / "HR-GOTCHAS.md"
-        content = gotchas_path.read_text(encoding="utf-8") if gotchas_path.exists() else "---\nid: HR-GOTCHAS\n---\n"
+        repo_knowledge = Path(__file__).resolve().parents[2] / "knowledge"
+        candidates = [
+            repo_knowledge / "Demo-Core" / "HR-GOTCHAS.md",
+            repo_knowledge / "HRM-Core" / "HR-GOTCHAS.md",
+        ]
+        gotchas_path = next((p for p in candidates if p.exists()), None)
+        fallback = (
+            "---\nid: HR-GOTCHAS\nproject: Demo-Core\n---\n"
+            "## Lương\n"
+            "- **[FORBIDDEN] [NC-HR-001] [Cấm dùng float cho tiền tệ]:**\n"
+            "  - **BẮT BUỘC** dùng `Decimal` cho toàn bộ tính toán lương và payroll.\n"
+            "- **[FORBIDDEN] [NC-HR-040] [Cấm hardcode tham số lương]:**\n"
+            "  - **BẮT BUỘC** đọc hệ số payroll từ bảng cấu hình.\n"
+        )
+        content = gotchas_path.read_text(encoding="utf-8") if gotchas_path else fallback
         self._docs = {
             "HR-GOTCHAS": SpecDocument(
                 spec_id="HR-GOTCHAS",
