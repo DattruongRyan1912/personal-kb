@@ -256,7 +256,7 @@ class CognitiveRouter:
         if self.ctx.documents:
             adrs = await resolve_adr_docs(self.ctx.documents, project)
             for doc in adrs:
-                adr_texts.append(f"### {doc.spec_id}: {doc.title}\n{doc.content[:800]}...")
+                adr_texts.append(f"### {doc.spec_id}: {doc.title}\n{_format_chunk_snippet(doc.content, max_chars=800)}")
                 specs_ref.append(doc.spec_id)
 
             if not adr_texts:
@@ -264,7 +264,7 @@ class CognitiveRouter:
                 if fallback_doc is not None:
                     adr_texts.append(
                         f"### {fallback_doc.spec_id}: {fallback_doc.title} (Foundational Architecture)\n"
-                        f"{fallback_doc.content[:800]}..."
+                        f"{_format_chunk_snippet(fallback_doc.content, max_chars=800)}"
                     )
                     specs_ref.append(fallback_doc.spec_id)
 
