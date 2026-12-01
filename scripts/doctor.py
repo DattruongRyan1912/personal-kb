@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -134,6 +135,24 @@ def mcp_runtime_level(python):
     return "WARN", "no backend/.venv: runs via docker exec and drops on a kb-backend restart (cd backend && uv sync)"
 
 
+def check_worklog_backup(path=None, max_age_hours=48):
+    target = Path(path) if path is not None else REPO / "docs" / "worklog" / "worklog.jsonl"
+    if not target.is_file():
+        return "WARN", "worklog backup missing: ./scripts/backup_worklog.sh"
+    try:
+        lines = [ln for ln in target.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        age_hours = max(0, int((time.time() - target.stat().st_mtime) // 3600))
+    except OSError as exc:
+        return "WARN", "worklog backup unreadable ({0}): ./scripts/backup_worklog.sh".format(type(exc).__name__)
+    if not lines:
+        return "WARN", "worklog backup empty: ./scripts/backup_worklog.sh"
+    if age_hours > max_age_hours:
+        return "WARN", "worklog backup is stale ({0}h old, {1} entries): ./scripts/backup_worklog.sh".format(
+            age_hours, len(lines)
+        )
+    return "OK", "{0} entries backed up ({1}h ago)".format(len(lines), age_hours)
+
+
 def render(results, as_json):
     if as_json:
         return json.dumps([{"level": level, "check": name, "verdict": verdict} for level, name, verdict in results])
@@ -171,7 +190,7 @@ def _specs_on_disk_sizes():
 
     sizes = {}
     for p in (REPO / "knowledge").rglob("*.md"):
-        if "proposals" in p.parts or p.name.startswith("."):
+        if "proposals" in p.parts or "templates" in p.parts or p.name.startswith("."):
             continue
         try:
             text = p.read_text(encoding="utf-8")
@@ -222,6 +241,8 @@ def main():
         scores = None
     level, verdict = reranker_level(scores)
     results.append((level, "reranker", verdict))
+    level, verdict = check_worklog_backup()
+    results.append((level, "worklog backup", verdict))
 
     print(render(results, as_json="--json" in sys.argv[1:]))  # noqa: T201 - the report is the output
     raise SystemExit(exit_code(results))

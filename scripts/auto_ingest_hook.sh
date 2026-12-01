@@ -19,7 +19,7 @@ CHANGED_SPECS="$(git diff-tree -r --no-commit-id --name-only HEAD 2>/dev/null | 
 STALE_IGNORED_SPECS=""
 if [ -d "$REPO_DIR/knowledge" ]; then
   if [ -f "$STAMP_FILE" ]; then
-    STALE_IGNORED_SPECS="$(find "$REPO_DIR/knowledge" -name "*.md" ! -path "*/proposals/*" ! -name ".*" -newer "$STAMP_FILE" 2>/dev/null || true)"
+    STALE_IGNORED_SPECS="$(find "$REPO_DIR/knowledge" -name "*.md" ! -path "*/proposals/*" ! -path "*/templates/*" ! -name ".*" -newer "$STAMP_FILE" 2>/dev/null || true)"
   else
     STALE_IGNORED_SPECS="initial-sync"
   fi

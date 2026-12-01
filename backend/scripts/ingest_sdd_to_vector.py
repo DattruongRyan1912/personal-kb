@@ -19,6 +19,7 @@ from personal_kb.infrastructure.memory_backend import build_memory
 from personal_kb.infrastructure.openai_client import build_embedding_client
 from personal_kb.services.embedding import EmbeddingService
 from personal_kb.services.ingestion import ingest_documents
+from personal_kb.services.knowledge_files import spec_files
 
 log = logging.getLogger("ingest")
 
@@ -62,17 +63,7 @@ if __name__ == "__main__":
     parser.add_argument("--delete", action="append", default=[], metavar="SPEC_ID")
     args = parser.parse_args()
     source = args.source or (None if args.delete else Path("mock_data"))
-    markdown_files = (
-        sorted(
-            [
-                p
-                for p in source.rglob("*.md")
-                if p.is_file() and not p.name.startswith(".") and "proposals" not in p.parts
-            ]
-        )
-        if source
-        else []
-    )
+    markdown_files = list(spec_files(source)) if source else []
     if source and not markdown_files:
         raise SystemExit(f"no Markdown files in {source}")
     asyncio.run(main(markdown_files, args.delete))

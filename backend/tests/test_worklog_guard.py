@@ -447,15 +447,16 @@ def test_maybe_trigger_background_ingest_respects_stamps_and_filters(tmp_path, m
     spawned = []
     monkeypatch.setattr(wg.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd))
 
-    # 1. Only proposals / dotfiles -> ignored
+    # 1. Only proposals / templates / dotfiles -> ignored
     (kb_dir / "proposals" / "PROP-1.md").write_text("p", encoding="utf-8")
+    (kb_dir / "templates" / "pr.md").write_text("t", encoding="utf-8")
     (kb_dir / ".hidden.md").write_text("h", encoding="utf-8")
     assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is False
     assert spawned == []
 
-    # 2. Templates or spec newer than stamp -> triggers Popen, writes attempt (NOT success stamp)
-    tpl = kb_dir / "templates" / "pr.md"
-    tpl.write_text("t", encoding="utf-8")
+    # 2. Spec newer than stamp -> triggers Popen, writes attempt (NOT success stamp)
+    spec = kb_dir / "PKB-01.md"
+    spec.write_text("# PKB", encoding="utf-8")
     assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is True
     assert spawned == [["/bin/bash", str(ingest_sh)]]
     assert attempt.is_file()
@@ -475,5 +476,5 @@ def test_maybe_trigger_background_ingest_respects_stamps_and_filters(tmp_path, m
     # 5. KB_AUTO_INGEST=0 disables trigger
     monkeypatch.setenv("KB_AUTO_INGEST", "0")
     now = future + 100
-    os.utime(tpl, (now, now))
+    os.utime(spec, (now, now))
     assert wg._maybe_trigger_background_ingest(kb_dir, stamp, attempt, force_in_test=True) is False

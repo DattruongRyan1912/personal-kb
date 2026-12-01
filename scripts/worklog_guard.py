@@ -479,7 +479,7 @@ def _maybe_trigger_background_ingest(
         return False
     max_mtime = 0.0
     for md in knowledge_dir.rglob("*.md"):
-        if "proposals" in md.parts or md.name.startswith("."):
+        if "proposals" in md.parts or "templates" in md.parts or md.name.startswith("."):
             continue
         try:
             mt = md.stat().st_mtime

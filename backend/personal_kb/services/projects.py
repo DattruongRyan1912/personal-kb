@@ -18,6 +18,7 @@ _PREFIXES = (
     (("CYBEROS",), "CyberOS"),
     (("AGY",), "AGY-Remote-Hub"),
     (("PKB-", "PKB_"), "Personal-KB"),
+    (("TOEIC-", "TOEIC_"), "Tu_hoc_Toeic"),
 )
 
 

@@ -34,8 +34,15 @@ def test_a_folder_that_is_not_a_project_falls_back_to_the_prefix(folder):
         ("AGY-02", "AGY-Remote-Hub"),
         ("PKB-07", "Personal-KB"),
         ("KB-01", "Personal-KB"),
+        ("TOEIC-01", "Tu_hoc_Toeic"),
+        ("TOEIC_GUIDE", "Tu_hoc_Toeic"),
     ],
 )
 def test_the_spec_id_prefix_names_the_project(spec_id, project):
     assert project_of(spec_id, {}, KB / f"{spec_id}.md") == project
     assert project_of(spec_id) == project
+
+
+def test_tc_5_2_toeic_project_isolation_nc_toeic_007():
+    assert project_of("TOEIC-01", {}) == "Tu_hoc_Toeic"
+    assert project_of("toeic-error-vault", {"project": "toeic-study"}) == "toeic-study"

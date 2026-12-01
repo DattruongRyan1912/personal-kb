@@ -179,3 +179,79 @@ def test_check_document_freshness_detects_byte_drift_and_passes_when_synced():
     ok, verdict = doctor.check_document_freshness(fail_proc, {"A": 100})
     assert ok is False
     assert "kb-postgres unreachable or offline" in verdict
+
+
+def test_tc_4_4_check_worklog_backup_warns_when_missing_or_stale_and_passes_when_fresh(tmp_path):
+    import os
+    import time
+
+    missing = tmp_path / "worklog.jsonl"
+    level, verdict = doctor.check_worklog_backup(missing)
+    assert level == "WARN" and "backup" in verdict.lower()
+
+    fresh = tmp_path / "fresh.jsonl"
+    fresh.write_text('{"id": 1}\n', encoding="utf-8")
+    level, verdict = doctor.check_worklog_backup(fresh)
+    assert level == "OK" and "1 entries" in verdict
+
+    stale = tmp_path / "stale.jsonl"
+    stale.write_text('{"id": 1}\n{"id": 2}\n', encoding="utf-8")
+    old_time = time.time() - (72 * 3600)
+    os.utime(stale, (old_time, old_time))
+    level, verdict = doctor.check_worklog_backup(stale)
+    assert level == "WARN" and "stale" in verdict.lower()
+
+
+def test_tc_5_1_templates_excluded_from_specs_on_disk_and_worklog_guard_ingest(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+
+    from personal_kb.services.knowledge_files import spec_files
+
+    kdir = tmp_path / "knowledge"
+    (kdir / "templates").mkdir(parents=True)
+    (kdir / "PKB-01.md").write_text("---\nid: PKB-01\n---\n# PKB", encoding="utf-8")
+    (kdir / "templates" / "pull_request_template.md").write_text("# PR Template", encoding="utf-8")
+
+    # 1. spec_files excludes templates/
+    assert [p.name for p in spec_files(kdir)] == ["PKB-01.md"]
+
+    # 2. doctor._specs_on_disk_sizes excludes templates/
+    monkeypatch.setattr(doctor, "REPO", tmp_path)
+    sizes = doctor._specs_on_disk_sizes()
+    assert set(sizes.keys()) == {"PKB-01"}
+
+    # 3. worklog_guard._maybe_trigger_background_ingest ignores templates/ newer than stamp
+    wg_spec = importlib.util.spec_from_file_location("worklog_guard_tc51", REPO / "scripts" / "worklog_guard.py")
+    wg = importlib.util.module_from_spec(wg_spec)
+    wg_spec.loader.exec_module(wg)
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "ingest.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    stamp = tmp_path / "last.stamp"
+    stamp.write_text("1", encoding="utf-8")
+    old = 1_700_000_000.0
+    os.utime(kdir / "PKB-01.md", (old, old))
+    os.utime(stamp, (old + 100, old + 100))
+    os.utime(kdir / "templates" / "pull_request_template.md", (old + 500, old + 500))
+
+    triggered = wg._maybe_trigger_background_ingest(
+        knowledge_dir=kdir,
+        stamp_path=stamp,
+        attempt_stamp_path=tmp_path / "attempt.stamp",
+        force_in_test=True,
+    )
+    assert triggered is False
+
+
+def test_tc_5_3_host_scripts_parse_cleanly_under_python_3_9():
+    import ast
+
+    for rel in (
+        "scripts/doctor.py",
+        "scripts/worklog_guard.py",
+        "scripts/project_brief.py",
+        "scripts/guardrail_pretool.py",
+    ):
+        source = (REPO / rel).read_text(encoding="utf-8")
+        ast.parse(source, filename=rel, feature_version=(3, 9))

@@ -492,7 +492,7 @@
  },
  {
   "query": "kiến trúc hệ thống luyện thi TOEIC adaptive learning",
-  "project": "TOEIC",
+  "project": "Tu_hoc_Toeic",
   "want": [
    "TOEIC-01"
   ],
@@ -500,7 +500,7 @@
  },
  {
   "query": "cạm bẫy kỹ thuật và ràng buộc âm bản TOEIC",
-  "project": "TOEIC",
+  "project": "Tu_hoc_Toeic",
   "want": [
    "TOEIC-GOTCHAS"
   ],
@@ -508,10 +508,194 @@
  },
  {
   "query": "kho lưu trữ lỗi và cạm bẫy bài thi TOEIC",
-  "project": "TOEIC",
+  "project": "toeic-study",
   "want": [
    "toeic-error-vault"
   ],
   "kind": "keyword"
+ },
+ {
+  "query": "quyết định kiến trúc service DECISIONS và requirement changelog RCL HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-DECISIONS-AND-CHANGELOG"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "ghi chú thiết kế approval core ERD và migration deploy SOP HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-DESIGN-NOTES"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "tổng quan repo hr lộ trình và thuật ngữ HRM-Core",
+  "project": "HRM-Core",
+  "want": [
+   "HR-OVERVIEW"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "sổ câu hỏi chung delivery và xác nhận khách hàng HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-Q-GLOBAL"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "sổ câu hỏi và quyết định phân hệ M01 M02 M03 HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-Q-M01-M03"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "sổ câu hỏi và quyết định chấm công đơn từ M04 HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-Q-M04"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "sổ câu hỏi audit và clarification pack tiền lương M05 payroll",
+  "project": "HRM-Core",
+  "want": [
+   "HR-Q-M05"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M01 workflow phê duyệt thông báo và tích hợp EAP",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M01"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M02 quản lý nhân sự hồ sơ hợp đồng và công tác",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M02"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M03 tuyển dụng yêu cầu ứng viên và offer",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M03"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M04 chấm công nghỉ phép OT công tác và bảng công",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M04"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M05 tiền lương phụ cấp thưởng và thuế TNCN",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M05"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "baseline M06 chuyển đổi dữ liệu migration và M07 yêu cầu hệ thống",
+  "project": "HRM-Core",
+  "want": [
+   "HR-REQ-M06-M07"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "source registry và quy tắc quản lý URD nguồn sources HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-SRC-INDEX"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "source mirror kiểm toán payroll audit review M05",
+  "project": "HRM-Core",
+  "want": [
+   "HR-SRC-M05-AUDIT"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "đối soát URD nguồn với baseline reconciliation HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-SRC-RECONCILIATION"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "sổ truy vết traceability index lineage và comprehensive test suite HRM",
+  "project": "HRM-Core",
+  "want": [
+   "HR-TRACEABILITY-AND-TESTS"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "mẫu code Swift 6 FeatureModule on-demand polling cho MyNotch",
+  "project": "MyNotch",
+  "want": [
+   "MYNOTCH-EX-001"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "quyết định kiến trúc modular FeatureModule và ký mã TCC-safe của MyNotch",
+  "project": "MyNotch",
+  "want": [
+   "MYNOTCH-ADR-001"
+  ],
+  "kind": "prose"
+ },
+ {
+  "query": "mẫu stdlib daemon và surgical PTY reaper 2 pha trong AGY Remote Hub",
+  "project": "AGY-Remote-Hub",
+  "want": [
+   "AGY-EX-001"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "quyết định kiến trúc zero-proxy TLS và canonical single-slot tmux",
+  "project": "AGY-Remote-Hub",
+  "want": [
+   "AGY-ADR-001"
+  ],
+  "kind": "prose"
+ },
+ {
+  "query": "mẫu code pgvector iterative_scan và semantic cache O(1) của CyberOS",
+  "project": "CyberOS",
+  "want": [
+   "CYBEROS-EX-001"
+  ],
+  "kind": "keyword"
+ },
+ {
+  "query": "quyết định kiến trúc B4 hợp nhất PostgreSQL 17 pgvector và DEC-116",
+  "project": "CyberOS",
+  "want": [
+   "CYBEROS-ADR-001"
+  ],
+  "kind": "prose"
  }
 ]
