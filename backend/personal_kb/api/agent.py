@@ -70,6 +70,8 @@ def get_agent(request: Request) -> ChatAgent:
 class AgentSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000, description="Nội dung tìm kiếm ngữ nghĩa")
     limit: int = Field(default=5, ge=1, le=50, description="Số lượng kết quả trả về")
+    project: str | None = Field(default=None, description="Tùy chọn lọc theo project_id")
+    multi_hop: bool = Field(default=False, description="Bật mở rộng Knowledge Graph 1-hop theo yêu cầu")
 
 
 class AgentSearchResponse(BaseModel):
@@ -118,7 +120,15 @@ async def agent_search(
 ) -> AgentSearchResponse:
     """Tool: Search knowledge base semantically and relationally, returning raw scored chunks."""
     started = time.perf_counter()
-    results = await retriever.search(body.query)
+    raw_proj = (body.project or "").strip()
+    proj_filter = raw_proj if raw_proj and raw_proj.upper() != "ALL" else None
+    try:
+        results = await retriever.search(body.query, project_id=proj_filter, multi_hop=body.multi_hop)
+    except TypeError:
+        try:
+            results = await retriever.search(body.query, project_id=proj_filter)
+        except TypeError:
+            results = await retriever.search(body.query)
     took_ms = round((time.perf_counter() - started) * 1000)
     trimmed = results[: body.limit]
     return AgentSearchResponse(query=body.query, total=len(trimmed), took_ms=took_ms, results=trimmed)

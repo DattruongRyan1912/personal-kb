@@ -516,3 +516,51 @@ async def test_the_eval_ranks_every_question_even_when_cached():
     await search("release", cached=False)
 
     assert len(reranker.calls) == 2
+
+
+async def test_tc_2_1_multi_hop_activates_graph_when_default_graph_search_is_off():
+    vectors = RevisedVectorStore()
+    add_chunks(vectors, "email worker sends queued messages")
+    fact = GraphFact(
+        node_id="api:post_email",
+        text="API post_email -> outbox",
+        spec_ids=["SPC-3"],
+    )
+    graph = FakeGraph([fact])
+    cache = FakeRedis()
+    searcher = HybridRetriever(
+        embedder=FakeEmbedder(),
+        vectors=vectors,
+        term_extractor=FakeTerms(["outbox"]),
+        graph=graph,
+        reranker=FakeReranker({"outbox": 0.95, "email": 0.6}),
+        graph_search=False,
+        cache=cache,
+    )
+
+    vec_only = await searcher.search("email")
+    assert graph.calls == []
+    assert [r.source for r in vec_only] == ["vector"]
+    assert len(cache.data) == 1
+    cached_snapshot = dict(cache.data)
+
+    multi = await searcher.search("email", multi_hop=True)
+    assert graph.calls == [["outbox"]]
+    assert any(r.source == "graph" and r.spec_ids == ["SPC-3"] for r in multi)
+    assert cache.data == cached_snapshot
+
+
+async def test_tc_2_2_multi_hop_falls_back_to_vector_when_graph_side_fails(vectors):
+    add_chunks(vectors, "email worker sends queued messages")
+    searcher = HybridRetriever(
+        embedder=FakeEmbedder(),
+        vectors=vectors,
+        term_extractor=FailingTerms(),
+        graph=FakeGraph([]),
+        reranker=FakeReranker(),
+        graph_search=False,
+    )
+
+    res = await searcher.search("email", multi_hop=True)
+
+    assert [r.source for r in res] == ["vector"]

@@ -151,17 +151,24 @@ class HybridRetriever:
         return self._vectors
 
     async def search(
-        self, query: str, as_of: datetime | None = None, project_id: str | None = None, *, cached: bool = True
+        self,
+        query: str,
+        as_of: datetime | None = None,
+        project_id: str | None = None,
+        *,
+        cached: bool = True,
+        multi_hop: bool = False,
     ) -> list[SearchResult]:
         """`cached=False` ranks again whatever is cached (scripts/eval_search.py measures the ranking itself)."""
         started = time.perf_counter()
-        key = await self._cache_key(query, as_of, project_id) if cached else None
+        use_graph = self._graph_search or multi_hop
+        key = await self._cache_key(query, as_of, project_id, use_graph=use_graph) if cached else None
         if key and (cached := await self._cached(key)) is not None:
             return cached
         (semantic, semantic_ms), (fts, fts_ms), (relational, relational_ms) = await asyncio.gather(
             _timed(self._semantic(query, as_of, project_id)),
             _timed(self._fts(query, as_of, project_id)),
-            _timed(self._relational(query, as_of)),
+            _timed(self._relational(query, as_of, enabled=use_graph)),
         )
         chunk_candidates = _fuse_rrf(semantic, fts)
         candidates = list({c.rerank_text: c for c in [*chunk_candidates, *relational]}.values())
@@ -194,10 +201,12 @@ class HybridRetriever:
             await self._store(key, results)
         return results
 
-    async def _cache_key(self, query: str, as_of: datetime | None, project_id: str | None) -> str | None:
-        """None when the search is not cached: no Redis, a search in the past, or no chunk revision to key it on."""
+    async def _cache_key(
+        self, query: str, as_of: datetime | None, project_id: str | None, *, use_graph: bool = False
+    ) -> str | None:
+        """None when the search is not cached: no Redis, a search in the past, graph enabled, or no revision."""
         revision = getattr(self._vectors, "revision", None)
-        if self._cache is None or as_of is not None or revision is None or self._graph_search:
+        if self._cache is None or as_of is not None or revision is None or use_graph:
             return None  # graph facts change with the graph ingestion, which the chunk revision does not follow
         try:
             chunks = await revision()
@@ -298,8 +307,8 @@ class HybridRetriever:
             for h in hits
         ]
 
-    async def _relational(self, query: str, as_of: datetime | None) -> list[_Candidate]:
-        if not self._graph_search:  # no graph ingested: naming the terms costs an LLM call and finds nothing
+    async def _relational(self, query: str, as_of: datetime | None, *, enabled: bool = False) -> list[_Candidate]:
+        if not enabled:  # default off when GRAPH_SEARCH=false; opt in per search via multi_hop=True
             return []
         # the graph only adds facts to the vector results: when it or the model naming its terms is down, the search
         # still answers from the vector side

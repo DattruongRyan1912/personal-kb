@@ -56,10 +56,10 @@ def register_spec_tools(server: MCPServer) -> None:
             "Tìm kiếm ngữ nghĩa và quan hệ trong kho tri thức tài liệu đặc tả nghiệp vụ (Personal-KB). "
             "Trả về các đoạn trích có điểm tương đồng cao nhất kèm tiêu đề mục và mã Spec ID. "
             "Có thể chỉ định 'project' để thu hẹp phạm vi tìm kiếm (ví dụ: 'Demo-Core', 'MyNotch', 'AGY-Remote-Hub', "
-            "'Personal-KB')."
+            "'Personal-KB') và bật `multi_hop=True` cho các câu hỏi liên-module cần mở rộng Knowledge Graph 1-hop."
         ),
     )
-    async def search_knowledge(query: str, limit: int = 5, project: str = "") -> str:
+    async def search_knowledge(query: str, limit: int = 5, project: str = "", multi_hop: bool = False) -> str:
         """Search knowledge base with hybrid retrieval."""
         ctx = context_holder.get()
         if not query or not query.strip():
@@ -67,9 +67,12 @@ def register_spec_tools(server: MCPServer) -> None:
 
         proj_filter = project.strip() if project and project.strip() and project.strip().upper() != "ALL" else None
         try:
-            results = await ctx.retriever.search(query.strip(), project_id=proj_filter)
+            results = await ctx.retriever.search(query.strip(), project_id=proj_filter, multi_hop=multi_hop)
         except TypeError:
-            results = await ctx.retriever.search(query.strip())
+            try:
+                results = await ctx.retriever.search(query.strip(), project_id=proj_filter)
+            except TypeError:
+                results = await ctx.retriever.search(query.strip())
         if not results:
             proj_info = f" trong dự án '{project}'" if proj_filter else ""
             return f"Không tìm thấy tài liệu nào liên quan đến: '{query}'{proj_info}"

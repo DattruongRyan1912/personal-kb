@@ -61,7 +61,7 @@ services:
       - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET:-dev-secret-jwt-key-for-standalone-kb-2026}
       - CORS_ORIGINS=http://localhost:3000,http://localhost:3001
       - PROJECTS_CONFIG=/app/config/projects.json
-      - GRAPH_SEARCH=${GRAPH_SEARCH:-false}  # no graph is ingested here (scripts/ingest_sdd_to_graph.py): skip its LLM call
+      - GRAPH_SEARCH=${GRAPH_SEARCH:-false}  # default off to preserve Redis cache & avoid LLM term call; opt-in per call via multi_hop=true
     volumes:
       - ./knowledge:/app/knowledge  # writable: /approvals and uploads write specs; MCP agents can only propose
       - ./config:/app/config:ro
