@@ -490,14 +490,14 @@ async def test_tc_4_3_mcp_get_worklog_supports_fts_query_and_empty_match_message
     store = QueryableWorklogStore()
     _worklog_context(store)
     server = create_mcp_server()
-    await server.call_tool("log_progress", {"project": "HRM-Core", "summary": "chuẩn bị handoff sprint 2"})
-    await server.call_tool("log_progress", {"project": "HRM-Core", "summary": "sửa lỗi migration"})
+    await server.call_tool("log_progress", {"project": "Demo-Core", "summary": "chuẩn bị handoff sprint 2"})
+    await server.call_tool("log_progress", {"project": "Demo-Core", "summary": "sửa lỗi migration"})
 
-    found = await server.call_tool("get_worklog", {"project": "HRM-Core", "query": "handoff"})
+    found = await server.call_tool("get_worklog", {"project": "Demo-Core", "query": "handoff"})
     assert not found.is_error
     assert "handoff sprint 2" in found.content[0].text
     assert "migration" not in found.content[0].text
 
-    missing = await server.call_tool("get_worklog", {"project": "HRM-Core", "query": "khongco"})
+    missing = await server.call_tool("get_worklog", {"project": "Demo-Core", "query": "khongco"})
     assert not missing.is_error
-    assert missing.content[0].text == "Không tìm thấy worklog khớp 'khongco' cho HRM-Core."
+    assert missing.content[0].text == "Không tìm thấy worklog khớp 'khongco' cho Demo-Core."

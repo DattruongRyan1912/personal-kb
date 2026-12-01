@@ -16,7 +16,7 @@ from personal_kb.services.projects import project_of
 
 # Known project families -> ordered list of canonical gotcha spec_ids (primary/newest first).
 PROJECT_GOTCHA_ALIASES: list[tuple[tuple[str, ...], list[str]]] = [
-    (("HR", "HRM"), ["HR-GOTCHAS"]),
+    (("HR", "HRM", "DEMO"), ["HR-GOTCHAS"]),
     (("PKB", "PERSONAL"), ["PKB-GOTCHAS"]),
     (("MYNOTCH", "NOTCH"), ["MYNOTCH-GOTCHAS"]),
     (("AGY", "REMOTE", "HUB"), ["AGY-REMOTE-HUB-GOTCHAS", "AGY-GOTCHAS"]),
@@ -411,7 +411,7 @@ async def resolve_exemplar_doc(documents: Any, project: str, pattern: str = "") 
     pat = pattern.strip().lower()
     target_spec_id: str | None = None
 
-    if "HR" in p or "HRM" in p:
+    if "HR" in p or "HRM" in p or "DEMO" in p:
         if any(k in pat for k in ["timesheet", "chấm công", "locked", "adjustment", "ca kíp", "ex-002"]):
             target_spec_id = "HR-EX-002"
         else:
@@ -468,7 +468,7 @@ async def resolve_adr_docs(documents: Any, project: str) -> list[Any]:
 
 _ARCH_FALLBACK_IDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("PKB", "PERSONAL"), ("PKB-01",)),
-    (("HR", "HRM"), ("HR-PROJECT", "HR-OVERVIEW", "HR-M01")),
+    (("HR", "HRM", "DEMO"), ("HR-PROJECT", "HR-OVERVIEW", "HR-M01")),
     (("MYNOTCH", "NOTCH"), ("MYNOTCH-01",)),
     (("AGY", "REMOTE", "HUB"), ("AGY-01",)),
     (("CYBER",), ("CYBEROS-01", "CYBEROS-03")),
