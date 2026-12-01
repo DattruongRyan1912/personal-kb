@@ -127,6 +127,19 @@ CREATE TABLE IF NOT EXISTS graph_sources (
     chunk_keys   text[]      NOT NULL       -- the chunks with an extraction (PoC-A's (:Source))
 );
 
+CREATE OR REPLACE FUNCTION worklog_tsv_v2(summary text, next_steps text, branch text)
+RETURNS tsvector AS $$
+    SELECT to_tsvector(
+        'simple',
+        kb_unaccent(
+            coalesce(summary, '') || ' '
+            || coalesce(next_steps, '') || ' '
+            || coalesce(branch, '') || ' '
+            || replace(coalesce(branch, ''), '/', ' ')
+        )
+    )
+$$ LANGUAGE sql IMMUTABLE SET search_path FROM CURRENT;
+
 CREATE TABLE IF NOT EXISTS worklog_entries (
     id         bigserial   PRIMARY KEY,
     project    text        NOT NULL,
@@ -136,6 +149,22 @@ CREATE TABLE IF NOT EXISTS worklog_entries (
     agent      text        NOT NULL DEFAULT '',
     session_id text        NOT NULL DEFAULT '',
     branch     text        NOT NULL DEFAULT '',
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    tsv        tsvector    GENERATED ALWAYS AS (worklog_tsv_v2(summary, next_steps, branch)) STORED
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'worklog_entries' AND column_name = 'tsv'
+          AND generation_expression LIKE '%worklog_tsv_v2(%'
+    ) THEN
+        ALTER TABLE worklog_entries DROP COLUMN IF EXISTS tsv;
+        ALTER TABLE worklog_entries ADD COLUMN tsv tsvector
+            GENERATED ALWAYS AS (worklog_tsv_v2(summary, next_steps, branch)) STORED;
+    END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS worklog_entries_project_created ON worklog_entries (project, created_at DESC);
+CREATE INDEX IF NOT EXISTS worklog_entries_tsv_idx ON worklog_entries USING gin (tsv);

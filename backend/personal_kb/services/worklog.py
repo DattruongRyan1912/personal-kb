@@ -42,7 +42,9 @@ class WorklogStore(Protocol):
 
     async def add(self, entry: NewWorklogEntry) -> WorklogEntry: ...
 
-    async def recent(self, project: str = "", *, limit: int = 10, kind: str = "") -> list[WorklogEntry]: ...
+    async def recent(
+        self, project: str = "", *, limit: int = 10, kind: str = "", query: str = ""
+    ) -> list[WorklogEntry]: ...
 
 
 def load_project_names(path: Path) -> frozenset[str]:

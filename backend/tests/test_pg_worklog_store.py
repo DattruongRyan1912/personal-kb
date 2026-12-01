@@ -114,3 +114,102 @@ async def test_an_entry_masked_by_the_backup_still_counts_as_the_one_stored(pg_p
     masked = dataclasses.replace(stored, summary="used OPENAI_API_KEY=[REDACTED]")
 
     assert await store.restore([masked]) == 0
+
+
+async def test_tc_4_1_worklog_fts_accent_insensitive_and_multi_field(pg_pool, pg_schema):
+    store = make_store(pg_pool, pg_schema)
+    await store.ensure()
+    await store.add(
+        NewWorklogEntry(
+            project="Personal-KB",
+            kind="progress",
+            summary="Tối ưu tính lương OT tháng 11",
+            next_steps="kiểm tra test",
+            agent="agy",
+            branch="main",
+        )
+    )
+    await store.add(
+        NewWorklogEntry(
+            project="Personal-KB",
+            kind="progress",
+            summary="Sửa lỗi Docker",
+            next_steps="Kiểm tra bảng chấm công khóa sổ",
+            agent="agy",
+            branch="main",
+        )
+    )
+    await store.add(
+        NewWorklogEntry(
+            project="MyNotch",
+            kind="progress",
+            summary="Build signing",
+            next_steps="verify",
+            agent="agy",
+            branch="fix/tcc-signing",
+        )
+    )
+
+    by_summary = await store.recent("Personal-KB", query="luong OT")
+    assert [e.summary for e in by_summary] == ["Tối ưu tính lương OT tháng 11"]
+
+    by_next_steps = await store.recent("Personal-KB", query="khoa so")
+    assert [e.summary for e in by_next_steps] == ["Sửa lỗi Docker"]
+
+    by_branch = await store.recent("MyNotch", query="tcc-signing")
+    assert [e.summary for e in by_branch] == ["Build signing"]
+
+    assert await store.recent("Personal-KB", query="signing") == []
+
+
+async def test_tc_4_2_worklog_fts_edge_cases_and_idempotent_migration(pg_pool, pg_schema):
+    # Pre-existing worklog_entries table without tsv column or GIN index
+    await pg_pool.execute(
+        f"""
+        CREATE SCHEMA IF NOT EXISTS {pg_schema};
+        CREATE TABLE {pg_schema}.worklog_entries (
+            id         bigserial   PRIMARY KEY,
+            project    text        NOT NULL,
+            kind       text        NOT NULL,
+            summary    text        NOT NULL,
+            next_steps text        NOT NULL DEFAULT '',
+            agent      text        NOT NULL DEFAULT '',
+            session_id text        NOT NULL DEFAULT '',
+            branch     text        NOT NULL DEFAULT '',
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        INSERT INTO {pg_schema}.worklog_entries (project, kind, summary)
+        VALUES ('Personal-KB', 'progress', 'Hợp nhất tính lương cũ trước migration');
+        """
+    )
+
+    store = make_store(pg_pool, pg_schema)
+    await store.ensure()
+    await store.ensure()
+
+    migrated = await store.recent("Personal-KB", query="luong cu")
+    assert [e.summary for e in migrated] == ["Hợp nhất tính lương cũ trước migration"]
+
+    await store.add(entry("Cấu hình lương phụ cấp và thuế", project="Personal-KB"))
+
+    # Blank query behaves like normal recent()
+    normal = await store.recent("Personal-KB")
+    blank_q = await store.recent("Personal-KB", query="   ")
+    assert [e.id for e in blank_q] == [e.id for e in normal]
+
+    # Exclusion / punctuation-only queries return [] cleanly without SQL error
+    assert await store.recent("Personal-KB", query="-luong") == []
+    assert await store.recent("Personal-KB", query="--- !!!") == []
+
+    # Prose multi-word query falls back to OR-match and ranks higher-overlap row first
+    prose = await store.recent("Personal-KB", query="tinh luong khong_ton_tai")
+    assert len(prose) >= 1
+    assert any("lương" in e.summary for e in prose)
+
+    # Verify GIN index exists on worklog_entries.tsv
+    idx_count = await pg_pool.fetchval(
+        "SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND tablename = 'worklog_entries' "
+        "AND indexname = 'worklog_entries_tsv_idx'",
+        pg_schema,
+    )
+    assert idx_count == 1

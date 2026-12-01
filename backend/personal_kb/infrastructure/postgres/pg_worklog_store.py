@@ -1,12 +1,14 @@
 """The WorklogStore port on Postgres: an append-only progress log (agent continuity)."""
 
 import asyncio
+import re
 
 from personal_kb.infrastructure.postgres.pool import PoolLike, postgres_unavailable
 from personal_kb.infrastructure.postgres.schema import ensure_schema
 from personal_kb.services.worklog import NewWorklogEntry, WorklogEntry
 
 _COLUMNS = "id, project, kind, summary, next_steps, agent, session_id, branch, created_at"
+_EXCLUDED = re.compile(r'-"[^"]*"?|(?<!\S)-\S+')
 
 
 class WorklogRestoreConflict(Exception):
@@ -50,16 +52,41 @@ class PgWorklogStore:
             )
         return _entry(row)
 
-    async def recent(self, project: str = "", *, limit: int = 10, kind: str = "") -> list[WorklogEntry]:
+    async def recent(
+        self, project: str = "", *, limit: int = 10, kind: str = "", query: str = ""
+    ) -> list[WorklogEntry]:
         await self._ensure_once()
+        q_text = query.strip()
+        if not q_text:
+            async with postgres_unavailable():
+                rows = await self._pool.fetch(
+                    f"SELECT {_COLUMNS} FROM {self._table} WHERE ($1 = '' OR project = $1) AND ($2 = '' OR kind = $2) "
+                    "ORDER BY created_at DESC, id DESC LIMIT $3",
+                    project,
+                    kind,
+                    limit,
+                )
+            return [_entry(r) for r in rows]
+
+        wanted = " ".join(_EXCLUDED.sub(" ", q_text).split())
+        if not re.search(r"\w", wanted):
+            return []
+
+        base_words = f"websearch_to_tsquery('simple', {self._schema}.kb_unaccent($4))"
+        rows = []
         async with postgres_unavailable():
-            rows = await self._pool.fetch(
-                f"SELECT {_COLUMNS} FROM {self._table} WHERE ($1 = '' OR project = $1) AND ($2 = '' OR kind = $2) "
-                "ORDER BY created_at DESC, id DESC LIMIT $3",
-                project,
-                kind,
-                limit,
-            )
+            for any_word in (False, True):
+                tsq_expr = f"replace({base_words}::text, ' & ', ' | ')::tsquery" if any_word else base_words
+                term = wanted if any_word else q_text
+                sql = (
+                    f"WITH q AS (SELECT {tsq_expr} AS query) "
+                    f"SELECT {_COLUMNS} FROM {self._table}, q "
+                    "WHERE ($1 = '' OR project = $1) AND ($2 = '' OR kind = $2) AND tsv @@ q.query "
+                    "ORDER BY ts_rank_cd(tsv, q.query) DESC, created_at DESC, id DESC LIMIT $3"
+                )
+                rows = await self._pool.fetch(sql, project, kind, limit, term)
+                if rows:
+                    break
         return [_entry(r) for r in rows]
 
     async def all_entries(self) -> list[WorklogEntry]:

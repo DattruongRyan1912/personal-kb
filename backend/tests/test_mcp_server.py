@@ -446,3 +446,58 @@ async def test_mcp_tools_declare_explicit_safety_annotations():
         assert tool.annotations.read_only_hint is False, f"Tool {name} should be readOnlyHint=False"
         assert tool.annotations.destructive_hint is False, f"Tool {name} should be destructiveHint=False"
         assert tool.annotations.open_world_hint is False, f"Tool {name} should be openWorldHint=False"
+
+
+async def test_tc_2_3_mcp_search_knowledge_forwards_multi_hop_and_remains_backwards_compatible():
+    recorded: list[dict] = []
+
+    class RecordingRetriever:
+        async def search(self, query: str, as_of=None, project_id=None, *, multi_hop: bool = False):
+            recorded.append({"query": query, "project_id": project_id, "multi_hop": multi_hop})
+            return [
+                SearchResult(
+                    text="API post_email -> outbox",
+                    score=0.91,
+                    source="graph",
+                    spec_ids=["HR-M04"],
+                )
+            ]
+
+    setup_mcp_context(ToolContext(retriever=RecordingRetriever(), documents=DummyDocuments()))
+    res = await create_mcp_server().call_tool("search_knowledge", {"query": "Quy định OT", "multi_hop": True})
+    assert not res.is_error
+    assert recorded == [{"query": "Quy định OT", "project_id": None, "multi_hop": True}]
+
+    # Legacy retriever without multi_hop kwarg must still work cleanly
+    setup_mcp_context(ToolContext(retriever=DummyRetriever(), documents=DummyDocuments()))
+    res_legacy = await create_mcp_server().call_tool("search_knowledge", {"query": "Quy định OT"})
+    assert not res_legacy.is_error
+    assert "HR-M04" in res_legacy.content[0].text
+
+
+async def test_tc_4_3_mcp_get_worklog_supports_fts_query_and_empty_match_message():
+    class QueryableWorklogStore(FakeWorklogStore):
+        async def recent(self, project="", *, limit=10, kind="", query=""):
+            rows = [
+                e
+                for e in self.entries
+                if (not project or e.project == project)
+                and (not kind or e.kind == kind)
+                and (not query or query.lower() in f"{e.summary} {e.next_steps} {e.branch}".lower())
+            ]
+            return list(reversed(rows))[:limit]
+
+    store = QueryableWorklogStore()
+    _worklog_context(store)
+    server = create_mcp_server()
+    await server.call_tool("log_progress", {"project": "HRM-Core", "summary": "chuẩn bị handoff sprint 2"})
+    await server.call_tool("log_progress", {"project": "HRM-Core", "summary": "sửa lỗi migration"})
+
+    found = await server.call_tool("get_worklog", {"project": "HRM-Core", "query": "handoff"})
+    assert not found.is_error
+    assert "handoff sprint 2" in found.content[0].text
+    assert "migration" not in found.content[0].text
+
+    missing = await server.call_tool("get_worklog", {"project": "HRM-Core", "query": "khongco"})
+    assert not missing.is_error
+    assert missing.content[0].text == "Không tìm thấy worklog khớp 'khongco' cho HRM-Core."

@@ -58,12 +58,21 @@ async def list_worklog(
     projects: Annotated[frozenset[str], Depends(get_worklog_projects)],
     limit: Annotated[int, Query(ge=1, le=50)] = 5,
     kind: str = "",
+    query: Annotated[str, Query(max_length=200)] = "",
 ) -> list[WorklogEntryOut]:
     if project not in projects:
         raise HTTPException(status_code=422, detail=f"project không hợp lệ: '{project}' không có trong danh sách dự án")
     if kind and kind not in WORKLOG_KINDS:
         raise HTTPException(status_code=422, detail=f"kind phải là một trong: {', '.join(WORKLOG_KINDS)}")
-    return [_out(e) for e in await store.recent(project, limit=limit, kind=kind)]
+    q = query.strip()
+    try:
+        if q:
+            rows = await store.recent(project, limit=limit, kind=kind, query=q)
+        else:
+            rows = await store.recent(project, limit=limit, kind=kind)
+    except TypeError:
+        rows = await store.recent(project, limit=limit, kind=kind)
+    return [_out(e) for e in rows]
 
 
 @router.post("", response_model=WorklogEntryOut, status_code=201)

@@ -181,23 +181,35 @@ def register_governance_tools(server: MCPServer) -> None:
         annotations=READ_ONLY_ANNOTATIONS,
         description=(
             "Đọc nhật ký tiến độ (worklog) gần nhất của một dự án (hoặc toàn bộ dự án nếu để trống), mới nhất trước, "
-            "để tiếp tục công việc agent khác đã làm dở. Tham số: 'project' (để trống = tất cả dự án), "
-            "'limit' (1-50, mặc định 10) và 'kind' (progress|decision|gotcha|handoff; rỗng = tất cả)."
+            "để tiếp tục công việc agent khác đã làm dở. Có thể truyền `query` để tìm kiếm FTS tiếng Việt "
+            "có/không dấu trên summary, next_steps và branch. Tham số: 'project' (để trống = tất cả dự án), "
+            "'limit' (1-50, mặc định 10), 'kind' (progress|decision|gotcha|handoff; rỗng = tất cả), 'query'."
         ),
     )
-    async def get_worklog(project: str = "", limit: int = 10, kind: str = "") -> str:
-        """Read recent worklog entries."""
+    async def get_worklog(project: str = "", limit: int = 10, kind: str = "", query: str = "") -> str:
+        """Read recent or FTS-filtered worklog entries."""
         from personal_kb.core.exceptions import DependencyUnavailableError
 
         ctx = context_holder.get()
         if ctx.worklog is None:
             return _WORKLOG_NOT_CONFIGURED
         project = project.strip()
+        q = query.strip()
+        capped_limit = max(1, min(limit, 50))
         try:
-            entries = await ctx.worklog.recent(project, limit=max(1, min(limit, 50)), kind=kind.strip())
+            if q:
+                entries = await ctx.worklog.recent(project, limit=capped_limit, kind=kind.strip(), query=q)
+            else:
+                entries = await ctx.worklog.recent(project, limit=capped_limit, kind=kind.strip())
+        except TypeError:
+            entries = await ctx.worklog.recent(project, limit=capped_limit, kind=kind.strip())
         except DependencyUnavailableError as exc:
             return f"Lỗi: {exc}"
         if not entries:
+            if q:
+                if project:
+                    return f"Không tìm thấy worklog khớp '{q}' cho {project}."
+                return f"Không tìm thấy worklog khớp '{q}'."
             return f"Chưa có worklog cho {project}." if project else "Chưa có worklog."
         lines = []
         for e in entries:

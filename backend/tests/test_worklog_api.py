@@ -19,8 +19,14 @@ class FakeStore:
         self.rows.append(row)
         return row
 
-    async def recent(self, project: str, *, limit: int = 10, kind: str = ""):
-        rows = [r for r in self.rows if r.project == project and (not kind or r.kind == kind)]
+    async def recent(self, project: str, *, limit: int = 10, kind: str = "", query: str = ""):
+        rows = [
+            r
+            for r in self.rows
+            if r.project == project
+            and (not kind or r.kind == kind)
+            and (not query or query.lower() in f"{r.summary} {r.next_steps} {r.branch}".lower())
+        ]
         return list(reversed(rows))[:limit]
 
 
@@ -97,3 +103,16 @@ async def test_no_store_is_503():
     async with client_for(app) as c:
         resp = await c.get("/api/v1/agent/worklog", params={"project": "personal-kb"})
         assert resp.status_code == 503
+
+
+async def test_tc_4_2_api_worklog_query_filter_and_max_length(app):
+    async with client_for(app) as c:
+        await c.post("/api/v1/agent/worklog", json={**BODY, "summary": "cập nhật guardrail router"})
+        await c.post("/api/v1/agent/worklog", json={**BODY, "summary": "sửa giao diện"})
+
+        matched = await c.get("/api/v1/agent/worklog", params={"project": "personal-kb", "query": "guardrail"})
+        assert matched.status_code == 200
+        assert [r["summary"] for r in matched.json()] == ["cập nhật guardrail router"]
+
+        too_long = await c.get("/api/v1/agent/worklog", params={"project": "personal-kb", "query": "x" * 201})
+        assert too_long.status_code == 422
