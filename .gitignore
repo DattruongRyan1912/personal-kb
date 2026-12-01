@@ -57,6 +57,7 @@ knowledge/proposals/
 
 # Client specs, private workspace docs & operational logs (keep local, never commit)
 /HANDOVER.html
+/config/projects.json
 /docs/worklog/
 /docs/agent-continuity/config-changes.log
 /knowledge/AGY-GOTCHAS.md

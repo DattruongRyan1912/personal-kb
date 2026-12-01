@@ -29,10 +29,13 @@ def test_load_project_names_missing_file_is_empty(tmp_path):
 
 
 def test_the_repo_map_lists_the_five_projects():
-    path = Path(__file__).resolve().parents[2] / "config" / "projects.json"
+    config_dir = Path(__file__).resolve().parents[2] / "config"
+    path = config_dir / "projects.json"
+    if not path.is_file():
+        path = config_dir / "projects.example.json"
     data = json.loads(path.read_text())
     assert "Personal-KB" in data
-    assert all(p["git_author"] == "dattruong19122003@gmail.com" for p in data.values())
+    assert all(p.get("git_author") for p in data.values())
     assert load_project_names(path) == frozenset(data)
 
 
