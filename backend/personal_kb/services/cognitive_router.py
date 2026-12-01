@@ -19,10 +19,29 @@ from personal_kb.services.chunking import parse_frontmatter
 from personal_kb.services.reflective_memory import (
     format_constraint_compact,
     parse_constraints,
+    resolve_adr_docs,
+    resolve_architecture_fallback_doc,
     resolve_exemplar_doc,
     resolve_gotcha_docs,
     select_constraints,
 )
+
+MAX_TRIAD_CHUNK_CHARS = 1200
+
+
+def _format_chunk_snippet(text: str, max_chars: int = MAX_TRIAD_CHUNK_CHARS) -> str:
+    """Keep chunk formulas/tables intact up to `max_chars`, truncating cleanly on line boundaries."""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    window = cleaned[:max_chars]
+    cut = window.rfind("\n")
+    if cut >= max_chars // 3:
+        snippet = window[:cut].rstrip()
+    else:
+        space_cut = window.rfind(" ")
+        snippet = window[:space_cut].rstrip() if space_cut >= max_chars // 3 else window.rstrip()
+    return f"{snippet}\n... (đã rút gọn — gọi get_spec_content để xem toàn văn)"
 
 log = logging.getLogger(__name__)
 
@@ -136,20 +155,20 @@ class CognitiveRouter:
             if results:
                 active = results[:2]
                 specs_ref = list({s for r in active for s in r.spec_ids})
-                spec_lines = [f"- [{', '.join(r.spec_ids)}] {r.text[:300]}..." for r in active]
+                spec_lines = [f"- [{', '.join(r.spec_ids)}] {_format_chunk_snippet(r.text)}" for r in active]
                 spec_text = "\n".join(spec_lines)
         except Exception as e:
             log.warning("[CognitiveRouter] Vector search failed in Triad, falling back: %s", e)
 
-        # Infer topic
+        # Infer topic while preserving full query tokens for dynamic project exemplar matching
         q_lower = query.lower()
-        pattern = "general"
+        pattern = query
         if any(k in q_lower for k in ["lương", "salary", "payroll", "thuế", "pit"]):
-            pattern = "payroll"
+            pattern = f"payroll {query}"
         elif any(k in q_lower for k in ["công", "timesheet", "locked", "ca kíp", "attendance"]):
-            pattern = "timesheet"
+            pattern = f"timesheet {query}"
         elif any(k in q_lower for k in ["mcp", "tool", "server"]):
-            pattern = "mcp"
+            pattern = f"mcp {query}"
 
         # 2. Reflective Memory (Guardrails - Top 3 with actionable BẮT BUỘC/CẤM details)
         guardrails_applied: list[str] = []
@@ -230,27 +249,26 @@ class CognitiveRouter:
         )
 
     async def _build_architecture_context(self, query: str, project: str) -> CognitiveBundle:
-        """Build Architecture Context: Episodic ADRs with graceful fallback."""
+        """Build Architecture Context: project-scoped Episodic ADRs with project-scoped fallback."""
         adr_texts: list[str] = []
         specs_ref: list[str] = []
 
-        # Find ADRs in documents
         if self.ctx.documents:
-            all_docs = await self.ctx.documents.all()
-            for doc in all_docs:
-                if "ADR-" in doc.spec_id.upper():
-                    adr_texts.append(f"### {doc.spec_id}: {doc.title}\n{doc.content[:500]}...")
-                    specs_ref.append(doc.spec_id)
-
-        # Fallback to foundational architecture spec if no ADR found
-        if not adr_texts and self.ctx.documents:
-            fallback_id = "PKB-01" if "PKB" in project.upper() else "HR-PROJECT"
-            doc = await self.ctx.documents.get(fallback_id)
-            if doc:
-                adr_texts.append(f"### {doc.spec_id}: {doc.title} (Foundational Architecture)\n{doc.content[:800]}...")
+            adrs = await resolve_adr_docs(self.ctx.documents, project)
+            for doc in adrs:
+                adr_texts.append(f"### {doc.spec_id}: {doc.title}\n{doc.content[:800]}...")
                 specs_ref.append(doc.spec_id)
 
-        combined = "\n\n".join(adr_texts)
+            if not adr_texts:
+                fallback_doc = await resolve_architecture_fallback_doc(self.ctx.documents, project)
+                if fallback_doc is not None:
+                    adr_texts.append(
+                        f"### {fallback_doc.spec_id}: {fallback_doc.title} (Foundational Architecture)\n"
+                        f"{fallback_doc.content[:800]}..."
+                    )
+                    specs_ref.append(fallback_doc.spec_id)
+
+        combined = "\n\n".join(adr_texts) or f"(Chưa có ADR hay tài liệu kiến trúc nào cho dự án '{project}'.)"
         formatted = (
             f"🏛️ [EPISODIC MEMORY: ARCHITECTURAL DECISIONS & ADRs]\n"
             f"Dự án: {project} | Intent: ARCHITECTURE_DESIGN\n\n"

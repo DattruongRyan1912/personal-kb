@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from personal_kb.services.chunking import parse_frontmatter
+from personal_kb.services.projects import project_of
 
 # Known project families -> ordered list of canonical gotcha spec_ids (primary/newest first).
 PROJECT_GOTCHA_ALIASES: list[tuple[tuple[str, ...], list[str]]] = [
@@ -36,6 +37,12 @@ TOPIC_MAP: dict[str, list[str]] = {
     "docker": ["docker", "container", "postgres", "mount", "port", "8000", "backend", "doctor"],
     "advisor": ["advisor", "neon", "codex", "kiro", "plan", "audit", "triage", "assertion"],
     "ui": ["ui", "slop", "keyboard", "xterm", "mobile", "viewport", "modal", "portal", "css"],
+    "equalizer": ["equalizer", "audio", "coreaudio", "dsp", "iso", "loudness", "band"],
+    "polling": ["polling", "demand", "featuremodule", "mynotchcore", "notchui", "timer"],
+    "reaper": ["reaper", "pty", "ptmx", "tmux", "ttyd", "zombie", "orphan", "gomaxprocs"],
+    "quota": ["quota", "pool", "rotator", "keychain", "sticky", "reload", "argon"],
+    "pgvector": ["pgvector", "hnsw", "iterative_scan", "rrf", "semantic cache", "dec-116"],
+    "worklog": ["worklog", "tsv", "fts", "unaccent", "backup", "jsonl", "launchd"],
 }
 
 _CODE_RE = re.compile(r"\b((?:NC|GOTCHA|G)-[A-Z0-9]+-(\d+))\b", re.IGNORECASE)
@@ -93,6 +100,20 @@ def _project_matches(query_proj: str, doc_proj: str) -> bool:
     if not qp or not dp:
         return False
     return qp == dp or qp in dp or dp in qp
+
+
+def _doc_project(doc: Any) -> str:
+    """Resolve canonical project of a SpecDocument from frontmatter, explicit project_id, or spec_id prefix."""
+    meta, _ = parse_frontmatter(getattr(doc, "content", "") or "")
+    declared = str(meta.get("project") or meta.get("project_id") or "").strip()
+    if declared:
+        return declared
+    sid = str(getattr(doc, "spec_id", "") or "")
+    inferred = project_of(sid, meta)
+    stored = str(getattr(doc, "project_id", "") or "").strip()
+    if stored and stored != "Personal-KB":
+        return stored
+    return inferred
 
 
 async def _safe_all_docs(documents: Any) -> list[Any]:
@@ -413,7 +434,7 @@ async def resolve_exemplar_doc(documents: Any, project: str, pattern: str = "") 
         if "EX-" not in sid_upper and "EXEMPLAR" not in sid_upper:
             continue
         meta, _ = parse_frontmatter(getattr(doc, "content", "") or "")
-        doc_proj = str(meta.get("project") or meta.get("project_id") or "")
+        doc_proj = _doc_project(doc)
         if not _project_matches(p, doc_proj):
             continue
         score = 1
@@ -427,3 +448,56 @@ async def resolve_exemplar_doc(documents: Any, project: str, pattern: str = "") 
         candidates.sort(key=lambda x: x[0], reverse=True)
         return candidates[0][1]
     return None
+
+
+async def resolve_adr_docs(documents: Any, project: str) -> list[Any]:
+    """Resolve Episodic ADR documents strictly scoped to `project`."""
+    if not documents or not project or not project.strip():
+        return []
+    all_docs = await _safe_all_docs(documents)
+    matched: list[Any] = []
+    for doc in all_docs:
+        sid = str(getattr(doc, "spec_id", "") or "")
+        if "ADR-" not in sid.upper():
+            continue
+        if _project_matches(project, _doc_project(doc)):
+            matched.append(doc)
+    matched.sort(key=lambda d: str(getattr(d, "spec_id", "")))
+    return matched
+
+
+_ARCH_FALLBACK_IDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("PKB", "PERSONAL"), ("PKB-01",)),
+    (("HR", "HRM"), ("HR-PROJECT", "HR-OVERVIEW", "HR-M01")),
+    (("MYNOTCH", "NOTCH"), ("MYNOTCH-01",)),
+    (("AGY", "REMOTE", "HUB"), ("AGY-01",)),
+    (("CYBER",), ("CYBEROS-01", "CYBEROS-03")),
+    (("TOEIC",), ("TOEIC-01",)),
+)
+
+
+async def resolve_architecture_fallback_doc(documents: Any, project: str) -> Any | None:
+    """Resolve a foundational architecture spec strictly belonging to `project`."""
+    if not documents or not project or not project.strip():
+        return None
+    p_upper = project.strip().upper()
+    for keywords, candidate_ids in _ARCH_FALLBACK_IDS:
+        if any(k in p_upper for k in keywords):
+            for cid in candidate_ids:
+                doc = await documents.get(cid)
+                if doc is not None and _project_matches(project, _doc_project(doc)):
+                    return doc
+
+    all_docs = await _safe_all_docs(documents)
+    candidates: list[Any] = []
+    for doc in all_docs:
+        sid = str(getattr(doc, "spec_id", "") or "")
+        sid_up = sid.upper()
+        if "GOTCHA" in sid_up or "GUARDRAIL" in sid_up or "EX-" in sid_up:
+            continue
+        if _project_matches(project, _doc_project(doc)):
+            candidates.append(doc)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda d: str(getattr(d, "spec_id", "")))
+    return candidates[0]
