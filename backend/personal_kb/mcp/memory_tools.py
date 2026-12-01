@@ -97,7 +97,8 @@ def register_memory_tools(server: MCPServer) -> None:
             "Truy xuất Mã nguồn Mẫu Chuẩn mực (Golden Few-Shot Exemplar) phục vụ sinh code và triển khai. "
             "Dùng khi Agent cần viết code (tính lương, chấm công, viết MCP tool, v.v.) để tham chiếu "
             "mã nguồn mẫu chuẩn sản xuất (Production-Grade Code) thay vì tự suy đoán. "
-            "Tham số: 'project' (ví dụ: 'Demo-Core', 'Personal-KB') và 'pattern' (ví dụ: 'payroll', 'timesheet', 'mcp')."
+            "Tham số: 'project' (ví dụ: 'Demo-Core', 'Personal-KB') và 'pattern' "
+            "(ví dụ: 'payroll', 'timesheet', 'mcp')."
         ),
     )
     async def recall_exemplar(project: str, pattern: str = "") -> str:
